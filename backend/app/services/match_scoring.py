@@ -261,13 +261,6 @@ def evaluate_match_deterministic(
     potential_concerns: list[str] = []
     skill_classifications: dict[str, tuple[str, str | None]] = {}
 
-    if diagnostics.extraction_state == "evaluated_with_requirements":
-        coverage_multiplier = 1.0 if diagnostics.extraction_coverage >= 0.70 else max(0.55, diagnostics.extraction_coverage)
-    elif diagnostics.extraction_state == "unreliably_extracted":
-        coverage_multiplier = max(0.15, diagnostics.extraction_coverage)
-    else:
-        coverage_multiplier = 0.0
-
     # 1. Required & relevant skills (30 pts)
     req_list = requirements.required_skills
     confirmed_req_count = 0
@@ -305,13 +298,31 @@ def evaluate_match_deterministic(
             else:
                 missing_required.append(req)
         raw_req_ratio = req_credit / len(req_list)
-        skills_score = round(SCORE_WEIGHTS["required_skills"] * raw_req_ratio * coverage_multiplier, 1)
     else:
         raw_req_ratio = 0.0
-        skills_score = 0.0
         potential_concerns.append(
             "No explicit required skills were extracted from this posting; required skill alignment cannot be verified."
         )
+
+    # Separate genuine multi-skill profile fit from sparse/out-of-profile extraction noise
+    has_substantial_confirmed_fit = (
+        confirmed_req_count >= 3
+        and raw_req_ratio >= 0.45
+        and not diagnostics.unrecognized_domain_mismatch
+    )
+
+    if diagnostics.extraction_state == "evaluated_with_requirements":
+        coverage_multiplier = 1.0 if (diagnostics.extraction_coverage >= 0.65 or has_substantial_confirmed_fit) else max(0.60, diagnostics.extraction_coverage)
+    elif diagnostics.extraction_state == "unreliably_extracted":
+        coverage_multiplier = 0.90 if has_substantial_confirmed_fit else max(0.15, diagnostics.extraction_coverage)
+    else:
+        coverage_multiplier = 0.0
+
+    skills_score = (
+        round(SCORE_WEIGHTS["required_skills"] * raw_req_ratio * coverage_multiplier, 1)
+        if req_list
+        else 0.0
+    )
 
     # 2. Preferred qualifications (10 pts) — NEVER default empty preferred list to full credit
     pref_list = requirements.preferred_skills
@@ -399,13 +410,17 @@ def evaluate_match_deterministic(
 
     if relevant_experience:
         base_exp_ratio = min(1.0, (len(relevant_experience) * 0.30) + (0.20 * raw_req_ratio))
+        if (is_ai_eval_role or is_med_role) and confirmed_req_count >= 2:
+            base_exp_ratio = max(base_exp_ratio, min(0.90, 0.72 * raw_req_ratio))
+        elif is_web_role and len(relevant_experience) >= 2 and confirmed_req_count >= 3:
+            base_exp_ratio = max(base_exp_ratio, min(0.95, 0.85 * raw_req_ratio))
     else:
         base_exp_ratio = 0.0
 
-    # Gate experience score by extraction reliability and out-of-profile mismatch
+    # Gate experience score by domain mismatch or low-overlap partial extraction
     if diagnostics.unrecognized_domain_mismatch:
         base_exp_ratio = min(base_exp_ratio, 0.20)
-    elif diagnostics.extraction_state != "evaluated_with_requirements":
+    elif diagnostics.extraction_state != "evaluated_with_requirements" and not has_substantial_confirmed_fit:
         base_exp_ratio = min(base_exp_ratio, max(0.15, coverage_multiplier))
 
     # Seniority & years-of-experience realism check
@@ -426,8 +441,10 @@ def evaluate_match_deterministic(
             f"Role expects senior/extensive experience ({requirements.required_experience or requirements.seniority_level}); "
             "multiple CV roles lack confirmed start/end dates so total verified years cannot be overstated."
         )
-    elif diagnostics.extraction_state in {"no_requirements_found", "unreliably_extracted"} or diagnostics.unrecognized_domain_mismatch:
+    elif (diagnostics.extraction_state in {"no_requirements_found", "unreliably_extracted"} and not has_substantial_confirmed_fit) or diagnostics.unrecognized_domain_mismatch:
         seniority_score = 3.5 if raw_req_ratio > 0 else 2.0
+    elif diagnostics.extraction_state == "unreliably_extracted" and has_substantial_confirmed_fit:
+        seniority_score = 7.0
     elif requirements.seniority_level in {"mid", "mid-level"} or years_needed >= 3:
         seniority_score = 7.0
     else:
@@ -497,22 +514,28 @@ def evaluate_match_deterministic(
     }
     raw_total = round(min(100.0, sum(component_scores.values())), 1)
 
-    # Confidence & low-confidence cap (never silently score an unreliably extracted role high)
+    # Confidence reflects extraction certainty; suitability caps distinguish sparse noise vs real skill fit
     if (
         len(desc_text) < 120
         or diagnostics.extraction_state in {"no_requirements_found", "unreliably_extracted"}
         or not req_list
     ):
         confidence = ConfidenceLevel.LOW
-    elif len(req_list) >= 3 and len(desc_text) >= 250 and diagnostics.extraction_coverage >= 0.70 and not diagnostics.unrecognized_domain_mismatch:
+    elif len(req_list) >= 3 and len(desc_text) >= 250 and diagnostics.extraction_coverage >= 0.65 and not diagnostics.unrecognized_domain_mismatch:
         confidence = ConfidenceLevel.HIGH
     else:
         confidence = ConfidenceLevel.MEDIUM
 
     overall_score = raw_total
-    if confidence == ConfidenceLevel.LOW or diagnostics.unrecognized_domain_mismatch:
+    if diagnostics.unrecognized_domain_mismatch or not req_list:
         overall_score = min(overall_score, 42.0)
-    elif confidence == ConfidenceLevel.MEDIUM and diagnostics.extraction_coverage < 0.75:
+    elif confidence == ConfidenceLevel.LOW:
+        if has_substantial_confirmed_fit:
+            # Strong documented overlap with incomplete extraction: prevent excellent (>=85), keep honest fit
+            overall_score = min(overall_score, 76.0)
+        else:
+            overall_score = min(overall_score, 42.0)
+    elif confidence == ConfidenceLevel.MEDIUM and diagnostics.extraction_coverage < 0.70 and not has_substantial_confirmed_fit:
         overall_score = min(overall_score, 68.0)
     overall_score = round(overall_score, 1)
 
@@ -523,11 +546,17 @@ def evaluate_match_deterministic(
         )
     elif diagnostics.extraction_state == "unreliably_extracted":
         terms_preview = ", ".join(diagnostics.unrecognized_terms[:5])
-        extra = f" (including unrecognized terms: {terms_preview})" if terms_preview else ""
-        potential_concerns.append(
-            f"Extraction uncertainty: only {diagnostics.recognized_count} skill(s) recognized vs "
-            f"{diagnostics.unmapped_requirement_cues} unmapped cue(s){extra}; score is capped at low confidence."
-        )
+        extra = f" (unverified terms: {terms_preview})" if terms_preview else ""
+        if has_substantial_confirmed_fit:
+            potential_concerns.append(
+                f"Partial extraction caveat: {confirmed_req_count}/{len(req_list)} identified skills matched cleanly, "
+                f"but {diagnostics.unmapped_requirement_cues} additional cue(s){extra} could not be verified deterministically."
+            )
+        else:
+            potential_concerns.append(
+                f"Extraction uncertainty: only {diagnostics.recognized_count} skill(s) recognized vs "
+                f"{diagnostics.unmapped_requirement_cues} unmapped cue(s){extra}; score is capped at low confidence."
+            )
     if diagnostics.unrecognized_domain_mismatch:
         potential_concerns.append(
             f"Primary role specialty ({diagnostics.unrecognized_domain_mismatch}) does not align with verified CV specializations."
@@ -558,6 +587,14 @@ def evaluate_match_deterministic(
     parts = [f"Scored {overall_score}/100 ({cat.value.replace('_', ' ')}, confidence: {confidence.value})."]
     if diagnostics.extraction_state == "no_requirements_found":
         parts.append("No explicit skill requirements were found in this posting; suitability remains unverified.")
+    elif diagnostics.extraction_state == "unreliably_extracted" and has_substantial_confirmed_fit:
+        parts.append(
+            f"Strong documented skill overlap (matched {confirmed_req_count} of {len(req_list)} identified requirements), "
+            f"but some requirements could not be verified deterministically ({diagnostics.unmapped_requirement_cues} unmapped cue(s); "
+            f"extraction coverage {int(diagnostics.extraction_coverage * 100)}%)."
+        )
+        if missing_required:
+            parts.append(f"Missing or unconfirmed required items: {', '.join(missing_required[:4])}.")
     elif diagnostics.extraction_state == "unreliably_extracted":
         parts.append(
             f"Requirements could not be reliably extracted in full (recognized {diagnostics.recognized_count} skill(s) "

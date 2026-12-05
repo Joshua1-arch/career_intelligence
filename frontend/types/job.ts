@@ -44,6 +44,7 @@ export interface JobStats {
   by_category: Record<string, number>;
   by_country_eligibility: Record<string, number>;
   by_freshness: Record<string, number>;
+  by_application_availability?: Record<string, number>;
 }
 
 export interface SourceBoard {

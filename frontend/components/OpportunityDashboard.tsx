@@ -288,6 +288,8 @@ export function OpportunityDashboard() {
     try {
       const updated = await checkJobLiveness(jobId);
       setJobs((prev) => prev.map((j) => (j.id === jobId ? updated : j)));
+      const statsData = await fetchJobStats();
+      setStats(statsData);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Liveness check failed");
     } finally {
@@ -359,29 +361,45 @@ export function OpportunityDashboard() {
         </div>
       )}
 
-      {/* Summary Stats */}
-      <section className="mb-6 grid grid-cols-2 gap-4 md:grid-cols-5">
+      {/* Summary Stats — Explicitly separating discovery, non-expiration, app liveness, eligibility, and match fit */}
+      <section className="mb-6 grid grid-cols-2 gap-4 md:grid-cols-6">
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-          <div className="text-xs font-medium uppercase text-slate-500">Total Stored</div>
+          <div className="text-xs font-medium uppercase text-slate-500">Retrieved from Sources</div>
           <div className="mt-1 text-2xl font-bold text-slate-900">{stats?.total_jobs ?? 0}</div>
+          <div className="mt-0.5 text-[11px] text-slate-500">Stored from live ATS/job feeds</div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-          <div className="text-xs font-medium uppercase text-slate-500">Active / Non-Expired</div>
-          <div className="mt-1 text-2xl font-bold text-emerald-700">{stats?.active_jobs ?? 0}</div>
+          <div className="text-xs font-medium uppercase text-slate-500">Feed Non-Expired</div>
+          <div className="mt-1 text-2xl font-bold text-slate-800">{stats?.active_jobs ?? 0}</div>
+          <div className="mt-0.5 text-[11px] text-slate-500">
+            Not expired per feed info; does not prove open app
+          </div>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+          <div className="text-xs font-medium uppercase text-slate-500">Verified Open Apps</div>
+          <div className="mt-1 text-2xl font-bold text-emerald-700">
+            {stats?.by_application_availability?.open_verified ?? 0}
+          </div>
+          <div className="mt-0.5 text-[11px] text-amber-700">
+            Unverified: {stats?.by_application_availability?.unverified ?? 0} • Closed:{" "}
+            {stats?.by_application_availability?.closed_verified ?? 0}
+          </div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
           <div className="text-xs font-medium uppercase text-slate-500">AI Eval & Training</div>
           <div className="mt-1 text-2xl font-bold text-indigo-700">
             {stats?.by_category?.ai_evaluation_training ?? 0}
           </div>
+          <div className="mt-0.5 text-[11px] text-slate-500">Categorized AI evaluation listings</div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-          <div className="text-xs font-medium uppercase text-slate-500">Explicitly Nigeria Eligible</div>
+          <div className="text-xs font-medium uppercase text-slate-500">Nigerian Eligibility</div>
           <div className="mt-1 text-2xl font-bold text-emerald-700">
             {stats?.by_country_eligibility?.explicitly_eligible ?? 0}
           </div>
-          <div className="mt-0.5 text-xs text-sky-700">
-            Source-claimed global: {stats?.by_country_eligibility?.source_claimed_global ?? 0}
+          <div className="mt-0.5 text-[11px] text-sky-700">
+            Source-claimed global (unverified):{" "}
+            {stats?.by_country_eligibility?.source_claimed_global ?? 0}
           </div>
         </div>
         <div className="rounded-xl border border-indigo-200 bg-white p-4 shadow-xs">
@@ -389,7 +407,7 @@ export function OpportunityDashboard() {
           <div className="mt-1 text-2xl font-bold text-indigo-700">
             {matchSummary?.total_matched ?? 0}
           </div>
-          <div className="mt-0.5 text-xs text-slate-600">
+          <div className="mt-0.5 text-[11px] text-slate-600">
             Avg: {matchSummary?.average_score?.toFixed(1) ?? "0.0"} • Interesting:{" "}
             {matchSummary?.by_review_status?.interesting ?? 0}
           </div>

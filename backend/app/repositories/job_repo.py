@@ -319,6 +319,7 @@ class JobRepository:
         by_category = dict(Counter(r.category for r in rows))
         by_country = dict(Counter(r.country_eligibility_status for r in rows))
         by_freshness = dict(Counter(r.freshness_status for r in rows))
+        by_availability = dict(Counter(r.application_availability for r in rows))
         active_count = sum(1 for r in rows if r.is_active)
         return JobStatsOut(
             total_jobs=len(rows),
@@ -328,6 +329,7 @@ class JobRepository:
             by_category=by_category,
             by_country_eligibility=by_country,
             by_freshness=by_freshness,
+            by_application_availability=by_availability,
         )
 
     def create_discovery_run(

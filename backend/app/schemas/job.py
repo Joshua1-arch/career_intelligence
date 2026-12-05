@@ -215,3 +215,4 @@ class JobStatsOut(BaseModel):
     by_category: dict[str, int]
     by_country_eligibility: dict[str, int]
     by_freshness: dict[str, int]
+    by_application_availability: dict[str, int] = Field(default_factory=dict)

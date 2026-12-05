@@ -53,6 +53,7 @@ _SKILL_CATALOG: list[tuple[str, re.Pattern[str]]] = [
     ("Kubernetes", re.compile(r"\bkubernetes\b|\bk8s\b", re.IGNORECASE)),
     ("AWS", re.compile(r"\baws\b|\bamazon\s+web\s+services\b", re.IGNORECASE)),
     ("Git", re.compile(r"\bgit\b", re.IGNORECASE)),
+    ("GitHub", re.compile(r"\bgithub\b", re.IGNORECASE)),
     ("Vercel", re.compile(r"\bvercel\b", re.IGNORECASE)),
     ("Web3", re.compile(r"\bweb3\b|\bblockchain\b|\bevm\b", re.IGNORECASE)),
     ("PyTorch", re.compile(r"\bpytorch\b", re.IGNORECASE)),
@@ -70,6 +71,8 @@ _SKILL_CATALOG: list[tuple[str, re.Pattern[str]]] = [
     ("Medical laboratory licence", re.compile(r"\b(licen[cs]ed\s+medical\s+lab\w*|mlscn|medical\s+laboratory\s+(?:licence|license|registration))\b", re.IGNORECASE)),
     ("Tutoring and mentoring", re.compile(r"\b(tutor\w*|mentor\w*|technical\s+train\w*)\b", re.IGNORECASE)),
     ("Technical documentation", re.compile(r"\b(technical\s+(?:writing|documentation)|documentation)\b", re.IGNORECASE)),
+    ("German fluency", re.compile(r"\bgerman\s+(?:writer|translator|speaker|fluen\w*|language)\b|\bfluent\s+in\s+german\b", re.IGNORECASE)),
+    ("Ruby on Rails", re.compile(r"\b(?:ruby\s+on\s+)?rails\b", re.IGNORECASE)),
 ]
 
 _PREFERRED_CONTEXT_RE = re.compile(
@@ -124,6 +127,13 @@ _GENERIC_PROPER_STOPWORDS = {
     "January", "February", "March", "April", "May", "June", "July", "August",
     "September", "October", "November", "December", "EMEA", "APAC", "LATAM",
     "USD", "EUR", "GBP", "Preferable", "Preference", "README", "Shape",
+    "Equal", "Opportunity", "Employer", "Applicant", "Applicants", "Compensation",
+    "Equity", "Email", "Exported", "Verify", "North", "South", "East", "West",
+    "Africa", "Asia", "Germany", "France", "Morocco", "Modern", "Standard",
+    "Translation", "Writers", "Writing", "Reading", "Complete", "Rates", "KPI",
+    "Large", "Language", "Note", "Please", "Founded", "After", "Know", "Average",
+    "Skincare", "Finance", "Tech", "Law", "Klarna", "Retool", "Pinterest", "B2B",
+    "Canonical", "Ubuntu", "Fluence", "Vultr", "Cohere",
 }
 
 _OUT_OF_PROFILE_TITLE_SIGNALS = (
@@ -176,6 +186,21 @@ def _detect_unrecognized_terms(
     unmapped_bullets = 0
 
     for ln in lines:
+        ln_lc = ln.lower()
+        if any(
+            skip in ln_lc
+            for skip in (
+                "equal opportunity",
+                "benefits include",
+                "dental",
+                "401k",
+                "who we are",
+                "about us",
+                "clients include",
+                "how we hire",
+            )
+        ):
+            continue
         is_bullet = ln.startswith(("-", "*", "•"))
         clause_texts = _REQ_CLAUSE_RE.findall(ln)
         if clause_texts:

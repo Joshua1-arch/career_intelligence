@@ -270,6 +270,25 @@ def test_matching_cases_a_through_j_deterministic(db_session: Session) -> None:
     assert res_med.eligibility_summary["accessible_to_apply"] is True
     assert any("licence" in c.lower() or "registration" in c.lower() for c in res_med.potential_concerns)
 
+    # Case K: Strong skill overlap with incomplete deterministic extraction (must NOT collapse to poor_match)
+    job_partial_ext = _seed_job(
+        db_session,
+        sid="case-partial-ext",
+        title="Full-Stack Developer",
+        company="ModernWeb",
+        location="Worldwide",
+        description=(
+            "Requirements:\n"
+            "- Build web apps with React, Next.js, TypeScript, JavaScript, Node.js, Git, and Vercel.\n"
+            "- Experience integrating Convex, Clerk, Temporal, PostHog, TriggerDev, and Sentry.\n"
+            "- Document technical decisions and maintain clean architecture."
+        ),
+    )
+    res_k, _ = svc.match_job(job_partial_ext.id)
+    assert res_k.overall_score >= 55.0
+    assert res_k.match_category in {"moderate_match", "strong_match"}
+    assert "could not be verified" in res_k.explanation.lower() or "matched 7" in res_k.explanation.lower()
+
 
 def test_matching_cases_mocked_ai_provider_consistency(db_session: Session) -> None:
     """Verify mocked OpenAI extraction + semantic enrichment remain accurate for A/E/F/J."""
