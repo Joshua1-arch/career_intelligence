@@ -27,3 +27,21 @@
 6. **PII & Secret Guardrail Policy (Phase 2+ Readiness):**
    - Credentials (OpenAI keys, Gmail OAuth tokens, passwords) must never be sent to AI models or stored in plaintext in SQLite.
    - Legitimate application data (name, email, verified CV) remains usable only in explicitly authorized application workflows — never leaked in unauthenticated/unintended prompts.
+
+
+## Phase 3 Architecture — Career Profile, AI Matching & Skills-Gap Analysis
+
+4. **Master Career Profile & Verification (`backend/app/models/profile.py`, `profile_seed.py`, `profile_verification.py`, `routes_profile.py`)**
+   - Normalized SQLite schema storing core identity/preferences, education, experiences, projects, skills, languages, certifications, and evidence-backed `profile_claims`.
+   - Initial seed (`seed_initial_cv_profile`) preserves exact CV facts without fabricating employment dates, degree classifications, certifications, French proficiency level, or foreign work authorization; ambiguous items are flagged `needs_confirmation`.
+   - Mutations bump `profile.version` so downstream matching caches invalidate cleanly.
+
+5. **Replaceable AI Provider & Prompt-Injection Guardrails (`backend/app/integrations/llm_provider.py`, `openai_provider.py`, `agents/matching_agent.py`)**
+   - `LLMProvider` protocol decouples the OpenAI implementation (`OpenAIProvider`) from extraction and semantic matching.
+   - Untrusted external job text is isolated inside `<untrusted_content>` delimiters with explicit prompt-injection system guardrails and Pydantic strict JSON schema validation.
+   - Deterministic rubric fallback ensures matching continues working cleanly when `OPENAI_API_KEY` is absent or unavailable.
+
+6. **Transparent Scoring, Eligibility Separation & Skills-Gap Engine (`requirement_extractor.py`, `match_scoring.py`, `skills_gap.py`, `job_matching.py`)**
+   - Requirement extractions cache per `(job_id, job_content_hash)` and match results cache per `(job_id, profile_id, profile_version, job_content_hash)`.
+   - 6-component 100-point rubric produces `overall_score`, `match_category` (`excellent_match`, `strong_match`, `moderate_match`, `weak_match`, `poor_match`), `confidence` (`high`, `medium`, `low`), and explicit `eligibility_summary` kept separate from skill suitability.
+   - Frontend (`/profile` and `/`) consumes `/api/v1/profile` and `/api/v1/matching` endpoints.

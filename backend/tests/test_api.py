@@ -29,6 +29,8 @@ def test_alembic_upgrade_head_creates_phase2_schema(tmp_path: Path, monkeypatch)
     backend_dir = Path(__file__).resolve().parents[1]
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path.as_posix()}")
 
+    from sqlalchemy import create_engine, inspect
+
     from app.core.config import get_settings
 
     get_settings.cache_clear()
@@ -38,6 +40,21 @@ def test_alembic_upgrade_head_creates_phase2_schema(tmp_path: Path, monkeypatch)
     get_settings.cache_clear()
 
     assert db_path.exists()
+    engine = create_engine(f"sqlite:///{db_path.as_posix()}")
+    tables = set(inspect(engine).get_table_names())
+    engine.dispose()
+    for expected in {
+        "companies",
+        "job_opportunities",
+        "source_boards",
+        "career_profiles",
+        "profile_claims",
+        "job_requirement_extractions",
+        "matching_runs",
+        "match_results",
+        "skills_gaps",
+    }:
+        assert expected in tables
 
 
 def test_fastapi_discovery_boards_stats_and_jobs_endpoints(tmp_path: Path) -> None:

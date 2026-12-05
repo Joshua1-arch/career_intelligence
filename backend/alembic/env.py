@@ -9,7 +9,7 @@ from sqlalchemy import pool
 
 from app.core.config import get_settings
 from app.database.session import create_db_engine
-from app.models.job import Base
+from app.models import Base
 
 config = context.config
 if config.config_file_name is not None:

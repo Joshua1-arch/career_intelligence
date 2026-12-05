@@ -26,6 +26,13 @@ class Settings(BaseSettings):
     http_max_retries: int = 3
     http_max_redirects: int = 5
 
+    # Single unified AI provider configuration (Phase 3)
+    openai_api_key: str | None = None
+    openai_model: str = "gpt-4o-mini"
+    openai_base_url: str | None = None
+    openai_timeout_seconds: float = 30.0
+    openai_max_retries: int = 3
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

@@ -42,3 +42,31 @@ Key Milestone 1 Endpoints:
 - `POST /api/v1/discovery/run` — Trigger multi-source discovery (`sources`, optional `keywords`, `locations`)
 - `GET /api/v1/jobs` — Query normalized, deduplicated opportunities (with country eligibility & source attribution)
 - `GET /api/v1/jobs/{job_id}` — Fetch single opportunity details
+
+
+## Phase 3 Setup — OpenAI Configuration, Frontend & Matching Endpoints
+
+### Environment Variables (`.env`)
+Copy `.env.example` to `.env` and optionally configure OpenAI for live AI extraction and semantic matching (when omitted, deterministic rubric fallback is active):
+- `OPENAI_API_KEY`
+- `OPENAI_MODEL` (default `gpt-4o-mini`)
+- `OPENAI_BASE_URL` (optional OpenAI-compatible endpoint)
+- `OPENAI_TIMEOUT_SECONDS` (default `30`)
+- `OPENAI_MAX_RETRIES` (default `2`)
+
+### Frontend Setup (`frontend/`)
+```powershell
+cd frontend
+npm install
+npm run typecheck
+npm run build
+npm run start -- -p 3000 -H 127.0.0.1
+```
+
+### Phase 3 API Endpoints
+- `GET /api/v1/profile`, `PATCH /api/v1/profile`, `GET /api/v1/profile/completeness`
+- `POST /api/v1/profile/skills`, `DELETE /api/v1/profile/skills/{skill_id}`
+- `PATCH /api/v1/profile/experiences/{exp_id}`, `PATCH /api/v1/profile/languages/{lang_id}`, `POST /api/v1/profile/certifications`
+- `POST /api/v1/profile/claims/{claim_id}/confirm`, `POST /api/v1/profile/claims/{claim_id}/reject`
+- `POST /api/v1/matching/run`, `POST /api/v1/matching/jobs/{job_id}`, `GET /api/v1/matching/results`, `GET /api/v1/matching/summary`
+- `PATCH /api/v1/matching/jobs/{job_id}/review`, `GET /api/v1/matching/jobs/{job_id}/skills-gap`

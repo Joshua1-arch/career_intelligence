@@ -19,3 +19,10 @@ Implemented in Milestone 1:
 ## Quick Start
 
 See [docs/setup.md](docs/setup.md) for setup, migration, server startup, and test commands.
+
+
+## Phase 3 — Master Career Profile, Verification & Opportunity Matching
+
+- **Master Career Profile (`/profile`)**: Persistent profile seeded from `Adekunle_Joshua_CV_Corrected.pdf` with evidence statuses (`cv_stated`, `user_confirmed`, `needs_confirmation`, `unverified`, `rejected`), pending confirmation prompts, completeness indicator (separate from job suitability), and version tracking.
+- **Opportunity Matching & Skills-Gap Analysis (`/`)**: Transparent 0–100 scoring across 6 weighted dimensions (`required_skills: 30`, `relevant_experience: 25`, `responsibilities: 15`, `education_domain: 10`, `seniority_alignment: 10`, `preferred_qualifications: 10`), strict separation of skill fit from country/work-authorization eligibility, deterministic fallback when OpenAI is unconfigured, replaceable `OpenAIProvider` with strict JSON schema validation + `<untrusted_content>` prompt-injection delimiters, and per-opportunity Skills-Gap breakdown (`confirmed_strength`, `transferable_skill`, `partially_supported`, `missing_skill`, `needs_confirmation`).
+- See [docs/phase-3-status.md](docs/phase-3-status.md) for verified Phase 3 deliverables and test results.
