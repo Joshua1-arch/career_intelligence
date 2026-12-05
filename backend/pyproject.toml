@@ -1,3 +1,6 @@
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = [
+    "live_openai: Opt-in live OpenAI integration test (requires OPENAI_API_KEY in .env and RUN_LIVE_OPENAI=1)",
+]

@@ -125,6 +125,50 @@ def test_openai_provider_valid_malformed_retry_and_timeout() -> None:
         )
 
 
+def test_strict_json_schema_and_secret_redaction_in_logs(caplog) -> None:
+    from app.integrations.openai_provider import _enforce_strict_json_schema
+
+    def _check_strict(node):
+        if isinstance(node, dict):
+            if node.get("type") == "object" and "properties" in node:
+                assert node.get("additionalProperties") is False
+                assert set(node.get("required") or []) == set(node["properties"].keys())
+            for v in node.values():
+                _check_strict(v)
+        elif isinstance(node, list):
+            for item in node:
+                _check_strict(item)
+
+    _check_strict(_enforce_strict_json_schema(ExtractedJobRequirements.model_json_schema()))
+    _check_strict(_enforce_strict_json_schema(AISemanticMatchOutput.model_json_schema()))
+
+    secret_key = "sk-test-secret-never-log-123456"
+    req = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+    auth_exc = openai.AuthenticationError(
+        f"Incorrect API key provided: {secret_key}",
+        response=httpx.Response(401, request=req),
+        body=None,
+    )
+
+    class _AuthFailCompletions:
+        def create(self, **_kwargs):
+            raise auth_exc
+
+    prov = OpenAIProvider(
+        settings=Settings(openai_api_key=secret_key, openai_max_retries=1),
+        client=SimpleNamespace(chat=SimpleNamespace(completions=_AuthFailCompletions())),  # type: ignore[arg-type]
+    )
+    caplog.set_level("WARNING")
+    with pytest.raises(AIProviderUnavailableError) as exc_info:
+        prov.complete_structured(
+            system_prompt="sys",
+            user_prompt="usr",
+            response_schema=ExtractedJobRequirements,
+        )
+    assert secret_key not in str(exc_info.value)
+    assert secret_key not in caplog.text
+
+
 def test_prompt_injection_delimiters_and_fallback_when_ai_unavailable(
     db_session: Session,
 ) -> None:

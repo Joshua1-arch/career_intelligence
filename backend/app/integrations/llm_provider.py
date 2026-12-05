@@ -30,6 +30,7 @@ class StructuredLLMResponse(BaseModel, Generic[SchemaT]):
     tokens_in: int = 0
     tokens_out: int = 0
     estimated_cost_usd: float = 0.0
+    latency_ms: float = 0.0
 
 
 class LLMProvider(Protocol):

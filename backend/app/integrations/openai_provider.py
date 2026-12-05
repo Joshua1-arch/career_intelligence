@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import random
+import re
 import time
 from collections.abc import Callable
 from typing import Any, ClassVar, TypeVar
@@ -30,16 +32,26 @@ _RETRYABLE_EXC: tuple[type[Exception], ...] = (
 
 
 def _enforce_strict_json_schema(node: Any) -> Any:
-    """Recursively add additionalProperties=False for OpenAI strict JSON schemas."""
+    """Recursively enforce OpenAI strict JSON Schema rules on all object nodes."""
     if isinstance(node, dict):
         if node.get("type") == "object":
-            node.setdefault("additionalProperties", False)
+            node["additionalProperties"] = False
+            props = node.get("properties")
+            if isinstance(props, dict):
+                node["required"] = list(props.keys())
         for v in node.values():
             _enforce_strict_json_schema(v)
     elif isinstance(node, list):
         for item in node:
             _enforce_strict_json_schema(item)
     return node
+
+
+def _strip_json_fences(raw_text: str) -> str:
+    """Strip optional markdown JSON fences returned by compatible gateways."""
+    text = raw_text.strip()
+    m = re.match(r"^```(?:json)?\s*\n?(.*?)\n?```$", text, re.DOTALL | re.IGNORECASE)
+    return m.group(1).strip() if m else text
 
 
 def _estimate_cost(model: str, tokens_in: int, tokens_out: int) -> float:
@@ -102,9 +114,16 @@ class OpenAIProvider:
     ) -> StructuredLLMResponse[SchemaT]:
         client = self._get_client()
         schema = _enforce_strict_json_schema(response_schema.model_json_schema())
+        schema_system = (
+            f"{system_prompt}\n\n"
+            "OUTPUT FORMAT REQUIREMENT: Respond with ONLY a single valid raw JSON object "
+            "(no markdown headings, no code fences, no explanatory prose) conforming strictly "
+            f"to this JSON Schema:\n{json.dumps(schema, ensure_ascii=False)}"
+        )
 
         last_exc: Exception | None = None
         completion: Any = None
+        t0 = time.perf_counter()
 
         for attempt in range(self._max_retries):
             try:
@@ -112,7 +131,7 @@ class OpenAIProvider:
                     model=self._model,
                     temperature=temperature,
                     messages=[
-                        {"role": "system", "content": system_prompt},
+                        {"role": "system", "content": schema_system},
                         {"role": "user", "content": user_prompt},
                     ],
                     response_format={
@@ -139,18 +158,21 @@ class OpenAIProvider:
                     ) from exc
                 self._sleep(0.5 * (2**attempt) + self._rand() * 0.25)
             except openai.OpenAIError as exc:
+                log.warning("OpenAI non-retryable error: %s", type(exc).__name__)
                 raise AIProviderUnavailableError(
                     f"OpenAI request failed: {type(exc).__name__}"
                 ) from exc
 
         if completion is None:
-            raise AIProviderUnavailableError(f"OpenAI request failed: {last_exc}")
+            raise AIProviderUnavailableError(f"OpenAI request failed: {type(last_exc).__name__ if last_exc else 'unknown'}")
 
+        latency_ms = round((time.perf_counter() - t0) * 1000, 1)
         try:
             raw_text = completion.choices[0].message.content or ""
-            if not raw_text.strip():
+            cleaned_text = _strip_json_fences(raw_text)
+            if not cleaned_text:
                 raise AIResponseValidationError("OpenAI returned empty content.")
-            parsed = response_schema.model_validate_json(raw_text)
+            parsed = response_schema.model_validate_json(cleaned_text)
         except (IndexError, AttributeError, ValidationError, ValueError) as exc:
             raise AIResponseValidationError(
                 f"Malformed AI structured response: {exc}"
@@ -166,4 +188,5 @@ class OpenAIProvider:
             tokens_in=tokens_in,
             tokens_out=tokens_out,
             estimated_cost_usd=_estimate_cost(self._model, tokens_in, tokens_out),
+            latency_ms=latency_ms,
         )

@@ -8,9 +8,22 @@ from pathlib import Path
 import pytest
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.core.http_guard import ResolverFn
 from app.database.session import create_db_engine, create_session_factory
 from app.models.job import Base
+
+
+@pytest.fixture(autouse=True)
+def _isolate_offline_tests_from_live_env(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """Prevent offline tests from accidentally calling a live LLM API key in local .env."""
+    if request.node.get_closest_marker("live_openai") is None:
+        monkeypatch.setenv("OPENAI_API_KEY", "")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 @pytest.fixture

@@ -34,7 +34,7 @@ class Settings(BaseSettings):
     openai_max_retries: int = 3
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(str(_BACKEND_DIR.parent / ".env"), ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
     )
