@@ -141,7 +141,10 @@ class JobMatchingService:
         )
 
         det = evaluate_match_deterministic(
-            job=job, profile=profile, requirements=requirements
+            job=job,
+            profile=profile,
+            requirements=requirements,
+            extraction_mode=req_mode,
         )
 
         # Optional semantic enrichment via OpenAI (never overrides scores or eligibility)

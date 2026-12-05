@@ -22,6 +22,10 @@ from app.schemas.matching import (
     MatchCategory,
     TransferableSkillItem,
 )
+from app.services.requirement_extractor import (
+    ExtractionDiagnostics,
+    assess_extraction_diagnostics,
+)
 
 SCORE_WEIGHTS: dict[str, float] = {
     "required_skills": 30.0,
@@ -98,6 +102,46 @@ TRANSFERABLE_RULES: list[tuple[str, str, str]] = [
 
 _ACTIVE_STATUSES = {"cv_stated", "user_confirmed"}
 
+_DOMAIN_STOPWORDS: set[str] = {
+    "with", "that", "this", "from", "have", "will", "your", "their", "work", "working",
+    "team", "teams", "role", "roles", "experience", "years", "year", "using", "used",
+    "build", "built", "develop", "developed", "development", "maintain", "maintaining",
+    "project", "projects", "decisions", "decision", "tools", "tool", "workflows",
+    "workflow", "custom", "company", "remote", "including", "across", "strong",
+    "ability", "skills", "skill", "knowledge", "design", "designing", "create",
+    "creating", "manage", "managing", "review", "ensure", "write", "writing",
+    "support", "supporting", "product", "products", "managers", "interfaces",
+    "solutions", "solution", "services", "service", "controls", "control", "flexible",
+    "schedule", "benefits", "growing", "collaborate", "deliver", "perform", "provide",
+    "required", "requirements", "preferred", "qualifications", "responsibilities",
+    "senior", "junior", "associate", "lead", "staff", "principal", "engineer",
+    "engineering", "systems", "system", "platform", "technical", "data", "analysis",
+    "research", "model", "models", "centered", "mobile", "polished", "others",
+    "clearly", "concise", "short", "clear", "notes", "detailed", "instructions",
+    "business", "operations", "launch", "presence", "against", "professional",
+    "standards", "standard", "realistic", "wrong", "answers", "combine", "combining",
+}
+
+
+def _stem_token(tok: str) -> str:
+    if len(tok) <= 4:
+        return tok
+    for suffix in ("ment", "ness", "ing", "ion", "ers", "ied", "ed", "es", "s"):
+        if tok.endswith(suffix) and len(tok) - len(suffix) >= 4:
+            tok = tok[: -len(suffix)]
+            break
+    if tok.endswith("e") and len(tok) >= 6:
+        tok = tok[:-1]
+    return tok
+
+
+def _domain_tokens(text: str) -> set[str]:
+    return {
+        _stem_token(t)
+        for t in re.findall(r"[a-z0-9]{4,}", (text or "").lower())
+        if t not in _DOMAIN_STOPWORDS
+    }
+
 
 @dataclass
 class DeterministicMatchEvaluation:
@@ -115,6 +159,8 @@ class DeterministicMatchEvaluation:
     eligibility_summary: dict[str, object]
     explanation: str
     skill_classifications: dict[str, tuple[str, str | None]]
+    extraction_state: str
+    extraction_diagnostics: ExtractionDiagnostics
 
 
 def _score_band(score: float) -> MatchCategory:
@@ -175,12 +221,8 @@ def _match_single_requirement(
             if prof_key in active_skills:
                 return "transferable_skill", active_skills[prof_key], rationale
 
-    # Partial overlap check on individual words (exclude overly generic words)
-    req_tokens = {
-        t
-        for t in re.findall(r"[a-z0-9]+", req_lc)
-        if len(t) >= 4 and t not in {"data", "with", "analysis", "engineering", "development", "research", "model"}
-    }
+    # Partial overlap check on non-generic domain words
+    req_tokens = _domain_tokens(req_lc)
     if req_tokens:
         for sk_lc, evidence in active_skills.items():
             sk_tokens = set(re.findall(r"[a-z0-9]+", sk_lc))
@@ -199,11 +241,18 @@ def evaluate_match_deterministic(
     job: JobOpportunityModel,
     profile: CareerProfileModel,
     requirements: ExtractedJobRequirements,
+    extraction_mode: str = "deterministic_fallback",
 ) -> DeterministicMatchEvaluation:
     """Compute transparent component scores and separate eligibility summary."""
     active_skills = _profile_active_skills(profile)
     desc_text = (job.description_raw or job.description_normalized or "").strip()
-    title_lc = (job.title or "").lower()
+
+    diagnostics = assess_extraction_diagnostics(
+        title=job.title,
+        description=desc_text,
+        requirements=requirements,
+        extraction_mode=extraction_mode,
+    )
 
     strengths: list[str] = []
     transferable_skills: list[TransferableSkillItem] = []
@@ -212,8 +261,16 @@ def evaluate_match_deterministic(
     potential_concerns: list[str] = []
     skill_classifications: dict[str, tuple[str, str | None]] = {}
 
+    if diagnostics.extraction_state == "evaluated_with_requirements":
+        coverage_multiplier = 1.0 if diagnostics.extraction_coverage >= 0.70 else max(0.55, diagnostics.extraction_coverage)
+    elif diagnostics.extraction_state == "unreliably_extracted":
+        coverage_multiplier = max(0.15, diagnostics.extraction_coverage)
+    else:
+        coverage_multiplier = 0.0
+
     # 1. Required & relevant skills (30 pts)
     req_list = requirements.required_skills
+    confirmed_req_count = 0
     if req_list:
         req_credit = 0.0
         for req in req_list:
@@ -221,6 +278,7 @@ def evaluate_match_deterministic(
             skill_classifications[req] = (cls, evidence)
             if cls == "confirmed_strength":
                 req_credit += 1.0
+                confirmed_req_count += 1
                 strengths.append(f"{req}: documented in profile ({evidence})")
             elif cls == "transferable_skill":
                 req_credit += 0.55
@@ -246,13 +304,16 @@ def evaluate_match_deterministic(
                 potential_concerns.append(evidence or f"{req} requires user confirmation.")
             else:
                 missing_required.append(req)
-        skills_score = round(SCORE_WEIGHTS["required_skills"] * (req_credit / len(req_list)), 1)
+        raw_req_ratio = req_credit / len(req_list)
+        skills_score = round(SCORE_WEIGHTS["required_skills"] * raw_req_ratio * coverage_multiplier, 1)
     else:
-        # Thin posting with no concrete skills extracted -> low speculative score
-        skills_score = 9.0
-        potential_concerns.append("Job description provides few explicit skill requirements; score confidence is reduced.")
+        raw_req_ratio = 0.0
+        skills_score = 0.0
+        potential_concerns.append(
+            "No explicit required skills were extracted from this posting; required skill alignment cannot be verified."
+        )
 
-    # 2. Preferred qualifications (10 pts)
+    # 2. Preferred qualifications (10 pts) — NEVER default empty preferred list to full credit
     pref_list = requirements.preferred_skills
     if pref_list:
         pref_credit = 0.0
@@ -273,44 +334,87 @@ def evaluate_match_deterministic(
                 )
             else:
                 missing_preferred.append(pref)
-        pref_score = round(SCORE_WEIGHTS["preferred_qualifications"] * (pref_credit / len(pref_list)), 1)
+        pref_score = round(
+            SCORE_WEIGHTS["preferred_qualifications"] * (pref_credit / len(pref_list)) * coverage_multiplier,
+            1,
+        )
     else:
-        # Proportional neutral credit when no preferred skills are specified
-        pref_ratio = skills_score / SCORE_WEIGHTS["required_skills"]
-        pref_score = round(SCORE_WEIGHTS["preferred_qualifications"] * pref_ratio, 1)
+        pref_score = 0.0
+
+    # Domain alignment helpers (precision-focused so non-engineering roles don't falsely match "web")
+    title_and_head = f"{job.title} {desc_text[:1500]}"
+    is_ai_eval_role = bool(
+        re.search(
+            r"\b(ai\s+(?:output\s+)?evaluat\w*|annotat\w*|data\s+labell\w*|rlhf|prompt\w*|search\s+quality|model\s+trainer)\b",
+            title_and_head,
+            re.IGNORECASE,
+        )
+    )
+    is_med_role = bool(
+        re.search(
+            r"\b(medical\s+laborator\w*|clinical\s+research|biomedical|pathology|medical\s+scientist)\b",
+            title_and_head,
+            re.IGNORECASE,
+        )
+    )
+    is_web_role = bool(
+        not diagnostics.unrecognized_domain_mismatch
+        and re.search(
+            r"\b(full[- ]?stack|frontend|front[- ]?end|web\s+developer|web\s+engineer\w*|web\s+application|react(?:\.js)?|next\.?js|typescript|javascript|node\.?js)\b",
+            title_and_head,
+            re.IGNORECASE,
+        )
+    )
 
     # 3. Relevant experience (25 pts) + Seniority alignment (10 pts)
     relevant_experience: list[str] = []
-    exp_score = 0.0
-    exp_text_tokens = set(re.findall(r"[a-z0-9]{4,}", f"{job.title} {desc_text[:2500]}".lower()))
+    exp_text_tokens = _domain_tokens(f"{job.title} {desc_text[:2500]}")
     for exp in profile.experiences:
         if exp.verification_status == "rejected":
             continue
-        blob = f"{exp.role_title} {exp.organization} {exp.description} {' '.join(exp.responsibilities or [])}".lower()
-        exp_tokens = set(re.findall(r"[a-z0-9]{4,}", blob))
-        overlap = len(exp_tokens & exp_text_tokens)
+        blob = f"{exp.role_title} {exp.organization} {exp.description} {' '.join(exp.responsibilities or [])}"
+        overlap = len(_domain_tokens(blob) & exp_text_tokens)
         if overlap >= 3:
-            date_note = f"{exp.start_date} - {exp.end_date or ('Present' if exp.is_current else 'unspecified')}" if exp.start_date else "dates unconfirmed in CV"
+            date_note = (
+                f"{exp.start_date} - {exp.end_date or ('Present' if exp.is_current else 'unspecified')}"
+                if exp.start_date
+                else "dates unconfirmed in CV"
+            )
             relevant_experience.append(f"{exp.role_title} ({exp.organization}; {date_note})")
     for proj in profile.projects:
         if proj.verification_status == "rejected":
             continue
-        blob = f"{proj.name} {proj.description} {' '.join(proj.technologies or [])}".lower()
-        if len(set(re.findall(r"[a-z0-9]{4,}", blob)) & exp_text_tokens) >= 2:
+        blob = f"{proj.name} {proj.description} {' '.join(proj.technologies or [])}"
+        if len(_domain_tokens(blob) & exp_text_tokens) >= 2:
             relevant_experience.append(f"Project: {proj.name}")
 
-    # Check if AI evaluation/annotation summary directly matches role
-    is_ai_eval_role = bool(
-        re.search(r"\b(ai\s+evaluat|annotat|data\s+labell|rlhf|prompt|search\s+quality|model\s+trainer)\b", f"{job.title} {desc_text[:1500]}", re.IGNORECASE)
-    )
     if is_ai_eval_role:
-        relevant_experience.append("CV AI Evaluation & Annotation summary (multi-turn prompting, output rating, image/audio/video annotation)")
+        relevant_experience.append(
+            "CV AI Evaluation & Annotation summary (multi-turn prompting, output rating, image/audio/video annotation)"
+        )
+    if is_med_role and "clinical research" in active_skills:
+        relevant_experience.append(
+            "CV Medical Laboratory & Clinical Research analytics background (SPSS, GraphPad, LAUTECH 2020-2025)"
+        )
 
-    base_exp_ratio = min(1.0, (len(relevant_experience) * 0.32) + (0.25 * (skills_score / 30.0)))
+    if relevant_experience:
+        base_exp_ratio = min(1.0, (len(relevant_experience) * 0.30) + (0.20 * raw_req_ratio))
+    else:
+        base_exp_ratio = 0.0
 
-    # Seniority & years-of-experience realism check (prevents over-scoring Senior/Staff ML roles)
+    # Gate experience score by extraction reliability and out-of-profile mismatch
+    if diagnostics.unrecognized_domain_mismatch:
+        base_exp_ratio = min(base_exp_ratio, 0.20)
+    elif diagnostics.extraction_state != "evaluated_with_requirements":
+        base_exp_ratio = min(base_exp_ratio, max(0.15, coverage_multiplier))
+
+    # Seniority & years-of-experience realism check
     senior_ml_or_heavy = bool(
-        re.search(r"\b(senior|staff|principal|lead\s+ml|5\+\s*years|7\+\s*years|8\+\s*years)\b", f"{job.title} {requirements.required_experience or ''}", re.IGNORECASE)
+        re.search(
+            r"\b(senior|staff|principal|lead\s+ml|5\+\s*years|7\+\s*years|8\+\s*years)\b",
+            f"{job.title} {requirements.required_experience or ''}",
+            re.IGNORECASE,
+        )
     )
     years_match = re.search(r"(\d+)\+?\s*years", requirements.required_experience or "", re.IGNORECASE)
     years_needed = int(years_match.group(1)) if years_match else 0
@@ -322,6 +426,8 @@ def evaluate_match_deterministic(
             f"Role expects senior/extensive experience ({requirements.required_experience or requirements.seniority_level}); "
             "multiple CV roles lack confirmed start/end dates so total verified years cannot be overstated."
         )
+    elif diagnostics.extraction_state in {"no_requirements_found", "unreliably_extracted"} or diagnostics.unrecognized_domain_mismatch:
+        seniority_score = 3.5 if raw_req_ratio > 0 else 2.0
     elif requirements.seniority_level in {"mid", "mid-level"} or years_needed >= 3:
         seniority_score = 7.0
     else:
@@ -334,27 +440,29 @@ def evaluate_match_deterministic(
     if resp_items:
         profile_resp_blob = " ".join(
             [
-                profile.summary.lower(),
-                *[r.lower() for e in profile.experiences for r in (e.responsibilities or [])],
-                *[p.description.lower() for p in profile.projects],
+                profile.summary,
+                *[r for e in profile.experiences for r in (e.responsibilities or [])],
+                *[p.description for p in profile.projects],
                 *active_skills.keys(),
             ]
         )
-        prof_resp_tokens = set(re.findall(r"[a-z0-9]{4,}", profile_resp_blob))
+        prof_resp_tokens = _domain_tokens(profile_resp_blob)
         matched_resp = 0
         for resp in resp_items:
-            rtokens = set(re.findall(r"[a-z0-9]{4,}", resp.lower()))
-            if rtokens and (len(rtokens & prof_resp_tokens) / len(rtokens)) >= 0.25:
+            rtokens = _domain_tokens(resp)
+            overlap_tokens = rtokens & prof_resp_tokens
+            if rtokens and len(overlap_tokens) >= 2 and (len(overlap_tokens) / len(rtokens)) >= 0.30:
                 matched_resp += 1
-        resp_score = round(SCORE_WEIGHTS["responsibilities"] * (matched_resp / len(resp_items)), 1)
+        resp_score = round(
+            SCORE_WEIGHTS["responsibilities"] * (matched_resp / len(resp_items)) * max(0.35, coverage_multiplier),
+            1,
+        )
     else:
-        resp_score = round(SCORE_WEIGHTS["responsibilities"] * (skills_score / 30.0), 1)
+        resp_score = 0.0
 
     # 5. Education & domain knowledge (10 pts)
     relevant_education: list[str] = []
-    edu_score = 4.0  # baseline for documented tertiary study
-    is_med_role = bool(re.search(r"\b(medical|clinical|laboratory|biomedical|health|pathology)\b", f"{job.title} {desc_text[:1500]}", re.IGNORECASE))
-    is_web_role = bool(re.search(r"\b(software|web|frontend|backend|full[- ]?stack|react|next|python|developer)\b", f"{job.title} {desc_text[:1500]}", re.IGNORECASE))
+    edu_score = 2.0 if diagnostics.extraction_state == "evaluated_with_requirements" else 1.0
 
     for edu in profile.education:
         if edu.verification_status == "rejected":
@@ -369,7 +477,9 @@ def evaluate_match_deterministic(
     if is_ai_eval_role:
         edu_score = max(edu_score, 8.5)
         if not relevant_education:
-            relevant_education.append("Medical Laboratory Science (LAUTECH) & Web Developer (SQI) support analytical/technical evaluation.")
+            relevant_education.append(
+                "Medical Laboratory Science (LAUTECH) & Web Developer (SQI) support analytical/technical evaluation."
+            )
 
     if is_med_role and not profile.certifications:
         potential_concerns.append(
@@ -385,15 +495,43 @@ def evaluate_match_deterministic(
         "seniority_alignment": round(seniority_score, 1),
         "preferred_qualifications": pref_score,
     }
-    overall_score = round(min(100.0, sum(component_scores.values())), 1)
+    raw_total = round(min(100.0, sum(component_scores.values())), 1)
 
-    # Confidence drops on thin/vague postings
-    if len(desc_text) < 120 or (not req_list and not pref_list):
+    # Confidence & low-confidence cap (never silently score an unreliably extracted role high)
+    if (
+        len(desc_text) < 120
+        or diagnostics.extraction_state in {"no_requirements_found", "unreliably_extracted"}
+        or not req_list
+    ):
         confidence = ConfidenceLevel.LOW
-    elif len(req_list) >= 3 and len(desc_text) >= 250:
+    elif len(req_list) >= 3 and len(desc_text) >= 250 and diagnostics.extraction_coverage >= 0.70 and not diagnostics.unrecognized_domain_mismatch:
         confidence = ConfidenceLevel.HIGH
     else:
         confidence = ConfidenceLevel.MEDIUM
+
+    overall_score = raw_total
+    if confidence == ConfidenceLevel.LOW or diagnostics.unrecognized_domain_mismatch:
+        overall_score = min(overall_score, 42.0)
+    elif confidence == ConfidenceLevel.MEDIUM and diagnostics.extraction_coverage < 0.75:
+        overall_score = min(overall_score, 68.0)
+    overall_score = round(overall_score, 1)
+
+    # Surface extraction uncertainty in concerns
+    if diagnostics.extraction_state == "no_requirements_found":
+        potential_concerns.append(
+            "Extraction uncertainty: no explicit skill requirements could be identified; score is capped to avoid overstating suitability."
+        )
+    elif diagnostics.extraction_state == "unreliably_extracted":
+        terms_preview = ", ".join(diagnostics.unrecognized_terms[:5])
+        extra = f" (including unrecognized terms: {terms_preview})" if terms_preview else ""
+        potential_concerns.append(
+            f"Extraction uncertainty: only {diagnostics.recognized_count} skill(s) recognized vs "
+            f"{diagnostics.unmapped_requirement_cues} unmapped cue(s){extra}; score is capped at low confidence."
+        )
+    if diagnostics.unrecognized_domain_mismatch:
+        potential_concerns.append(
+            f"Primary role specialty ({diagnostics.unrecognized_domain_mismatch}) does not align with verified CV specializations."
+        )
 
     # Separate eligibility summary (never overrides or inflates professional match score)
     eligibility_summary: dict[str, object] = {
@@ -415,15 +553,25 @@ def evaluate_match_deterministic(
             "Source claims worldwide eligibility, but employer/payroll country eligibility is not independently verified."
         )
 
-    # Concise grounded explanation
+    # Clear grounded explanation distinguishing extraction state & missing evidence
     cat = _score_band(overall_score)
-    parts = [f"Scored {overall_score}/100 ({cat.value.replace('_', ' ')})."]
-    if strengths:
-        parts.append(f"Matched {len(strengths)} documented qualification(s).")
-    if transferable_skills:
-        parts.append(f"Identified {len(transferable_skills)} transferable skill connection(s) with partial credit.")
-    if missing_required:
-        parts.append(f"Missing or unconfirmed required items: {', '.join(missing_required[:4])}.")
+    parts = [f"Scored {overall_score}/100 ({cat.value.replace('_', ' ')}, confidence: {confidence.value})."]
+    if diagnostics.extraction_state == "no_requirements_found":
+        parts.append("No explicit skill requirements were found in this posting; suitability remains unverified.")
+    elif diagnostics.extraction_state == "unreliably_extracted":
+        parts.append(
+            f"Requirements could not be reliably extracted in full (recognized {diagnostics.recognized_count} skill(s) "
+            f"with {diagnostics.unmapped_requirement_cues} unmapped cue(s); extraction coverage {int(diagnostics.extraction_coverage * 100)}%)."
+        )
+    else:
+        if strengths:
+            parts.append(f"Matched {len(strengths)} documented qualification(s) (confirmed={confirmed_req_count}).")
+        if transferable_skills:
+            parts.append(f"Identified {len(transferable_skills)} transferable skill connection(s) with partial credit.")
+        if missing_required:
+            parts.append(f"Missing or unconfirmed required items: {', '.join(missing_required[:4])}.")
+    if not pref_list:
+        parts.append("No preferred skills stated (0/10 preferred points awarded).")
     if job.country_eligibility_status != "explicitly_eligible":
         parts.append(f"Application eligibility is {job.country_eligibility_status} (assessed separately from skill fit).")
 
@@ -442,4 +590,6 @@ def evaluate_match_deterministic(
         eligibility_summary=eligibility_summary,
         explanation=" ".join(parts),
         skill_classifications=skill_classifications,
+        extraction_state=diagnostics.extraction_state,
+        extraction_diagnostics=diagnostics,
     )
