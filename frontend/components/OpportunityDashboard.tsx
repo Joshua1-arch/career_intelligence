@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import {
   checkJobLiveness,
   fetchJobs,
@@ -736,6 +737,26 @@ export function OpportunityDashboard() {
                     >
                       {checkingId === job.id ? "Checking..." : "Check Liveness"}
                     </button>
+                    {isInaccessible ? (
+                      <span
+                        aria-disabled="true"
+                        title={
+                          isClosedOrExpired
+                            ? "Closed or expired listings cannot be prepared."
+                            : "Listings that exclude Nigeria cannot be prepared."
+                        }
+                        className="cursor-not-allowed rounded-md border border-slate-200 bg-slate-100 px-3 py-1 text-xs font-medium text-slate-400"
+                      >
+                        Prepare Application
+                      </span>
+                    ) : (
+                      <Link
+                        href={`/applications?jobId=${job.id}`}
+                        className="rounded-md border border-indigo-300 bg-indigo-50 px-3 py-1 text-xs font-medium text-indigo-800 hover:bg-indigo-100"
+                      >
+                        Prepare Application
+                      </Link>
+                    )}
                     <a
                       href={job.listing_url}
                       target="_blank"

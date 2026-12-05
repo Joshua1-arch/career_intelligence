@@ -89,8 +89,8 @@ class ApplicationRecordModel(UUIDPKMixin, TimestampMixin, Base):
         String(36), ForeignKey("tailored_packages.id", ondelete="SET NULL"), nullable=True
     )
 
-    # Prepared -> approved_for_manual_apply -> submitted_manually -> interview -> offer -> rejected -> withdrawn
-    status: Mapped[str] = mapped_column(String(40), default="prepared", index=True)
+    # discovered -> preparing -> ready_for_review -> approved -> applied_manually -> assessment -> interview -> offer -> rejected -> withdrawn
+    status: Mapped[str] = mapped_column(String(40), default="preparing", index=True)
     eligibility_confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
     liveness_confirmed: Mapped[bool] = mapped_column(Boolean, default=False)
     package_approved: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -99,4 +99,5 @@ class ApplicationRecordModel(UUIDPKMixin, TimestampMixin, Base):
     external_application_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     submission_channel: Mapped[str | None] = mapped_column(String(128), nullable=True)
     applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    follow_up_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)

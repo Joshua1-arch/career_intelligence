@@ -20,8 +20,13 @@ from app.schemas.tailoring import (
     ApplicationRecordUpdate,
     ApplicationStatus,
     ApprovalStatus,
+    DocumentExportOut,
     TailoredPackageOut,
     TailoredPackageUpdate,
+)
+from app.services.document_exporter import (
+    export_approved_package_documents,
+    resolve_authorized_download_path,
 )
 from app.services.job_matching import JobMatchingService, _build_trusted_profile_payload
 from app.services.profile_service import ProfileService
@@ -195,6 +200,12 @@ class TailoringService:
             raise ValueError(
                 "Job explicitly excludes Nigeria; pass allow_ineligible_draft=True only for reference drafts."
             )
+        if not allow_ineligible_draft and (
+            not job.is_active or job.application_availability == "closed_verified"
+        ):
+            raise ValueError(
+                "Job is closed or inactive; a tailored application cannot be prepared."
+            )
 
         profile = self._profile_svc.get_or_seed_profile()
         job_hash = compute_job_content_hash(job)
@@ -343,6 +354,7 @@ class TailoringService:
 
         truthfulness_checks: dict[str, Any] = {
             "passed": truth.passed,
+            "synonym_mappings": truth.synonym_mappings,
             "stripped_unverified_skills": truth.stripped_unverified_skills,
             "warnings": truth.warnings,
             "verified_against_profile_version": profile.version,
@@ -373,9 +385,13 @@ class TailoringService:
         pkg.comparison_summary = comparison_summary
         pkg.missing_qualification_warnings = warnings
         pkg.truthfulness_checks = truthfulness_checks
-        # Regenerating resets approval so a human must review the new draft
+        # Regenerating resets approval and invalidates prior exported files
         pkg.approval_status = ApprovalStatus.PENDING_REVIEW.value
         pkg.approved_at = None
+        pkg.docx_cv_path = None
+        pkg.pdf_cv_path = None
+        pkg.docx_cover_letter_path = None
+        pkg.pdf_cover_letter_path = None
         pkg.model_used = model_used
         pkg.tokens_in = tokens_in
         pkg.tokens_out = tokens_out
@@ -399,25 +415,70 @@ class TailoringService:
         if payload.reviewer_notes is not None:
             pkg.reviewer_notes = payload.reviewer_notes
 
+        comp_copy = dict(pkg.comparison_summary or {})
+        if payload.tailored_experience_bullets is not None:
+            comp_copy["tailored_experience_bullets"] = [
+                b.strip() for b in payload.tailored_experience_bullets if b.strip()
+            ]
+
+        candidate_skills = (
+            payload.selected_skills
+            if payload.selected_skills is not None
+            else [str(s.get("name", "")) for s in (pkg.selected_skills or [])]
+        )
+
         truth = verify_tailored_truthfulness(
             profile=profile,
-            highlighted_skills=[str(s.get("name", "")) for s in (pkg.selected_skills or [])],
+            highlighted_skills=candidate_skills,
             tailored_headline=pkg.tailored_headline,
             tailored_summary=pkg.tailored_summary,
-            tailored_bullets=list((pkg.comparison_summary or {}).get("tailored_experience_bullets", [])),
+            tailored_bullets=list(comp_copy.get("tailored_experience_bullets", [])),
             cover_letter=pkg.cover_letter,
-            missing_required_skills=list((pkg.comparison_summary or {}).get("missing_required_skills", [])),
+            missing_required_skills=list(comp_copy.get("missing_required_skills", [])),
         )
+
+        skill_status_by_lc = {
+            sk.name.lower().strip(): (sk.category, sk.verification_status) for sk in profile.skills
+        }
+        pkg.selected_skills = [
+            {
+                "name": sname,
+                "category": skill_status_by_lc.get(sname.lower().strip(), ("technical", "cv_stated"))[0],
+                "verification_status": skill_status_by_lc.get(sname.lower().strip(), ("technical", "cv_stated"))[1],
+            }
+            for sname in truth.verified_skills
+        ]
+
+        diff = dict(comp_copy.get("diff", {}))
+        diff["headline"] = {"original": profile.headline, "tailored": pkg.tailored_headline}
+        diff["summary"] = {"original": profile.summary, "tailored": pkg.tailored_summary}
+        diff["emphasized_skills_count"] = len(pkg.selected_skills)
+        comp_copy["diff"] = diff
+        pkg.comparison_summary = comp_copy
+
         pkg.truthfulness_checks = {
             "passed": truth.passed,
+            "synonym_mappings": truth.synonym_mappings,
             "stripped_unverified_skills": truth.stripped_unverified_skills,
             "warnings": truth.warnings,
             "verified_against_profile_version": profile.version,
         }
-        # Manual edit returns status to pending_review until explicitly approved
+        # Manual edit returns status to pending_review and invalidates prior exported files
         pkg.approval_status = ApprovalStatus.PENDING_REVIEW.value
         pkg.approved_at = None
+        pkg.docx_cv_path = None
+        pkg.pdf_cv_path = None
+        pkg.docx_cover_letter_path = None
+        pkg.pdf_cover_letter_path = None
         self._session.flush()
+
+        app_rec = self._repo.get_application_for_job(pkg.job_id)
+        if app_rec is not None:
+            app_rec.package_approved = False
+            if app_rec.status == ApplicationStatus.APPROVED.value:
+                app_rec.status = ApplicationStatus.READY_FOR_REVIEW.value
+            self._session.flush()
+
         return self._repo.to_package_out(pkg)
 
     def decide_approval(
@@ -439,6 +500,10 @@ class TailoringService:
         else:
             pkg.approval_status = ApprovalStatus.REJECTED.value
             pkg.approved_at = None
+            pkg.docx_cv_path = None
+            pkg.pdf_cv_path = None
+            pkg.docx_cover_letter_path = None
+            pkg.pdf_cover_letter_path = None
 
         if reviewer_notes is not None:
             pkg.reviewer_notes = reviewer_notes
@@ -449,9 +514,53 @@ class TailoringService:
         if app_rec is not None:
             app_rec.tailored_package_id = pkg.id
             app_rec.package_approved = pkg.approval_status == ApprovalStatus.APPROVED.value
+            if app_rec.package_approved and app_rec.status in {
+                ApplicationStatus.DISCOVERED.value,
+                ApplicationStatus.PREPARING.value,
+                ApplicationStatus.READY_FOR_REVIEW.value,
+            }:
+                app_rec.status = ApplicationStatus.APPROVED.value
+            elif not app_rec.package_approved and app_rec.status == ApplicationStatus.APPROVED.value:
+                app_rec.status = ApplicationStatus.READY_FOR_REVIEW.value
             self._session.flush()
 
         return self._repo.to_package_out(pkg)
+
+    def export_documents(self, package_id: str) -> DocumentExportOut:
+        """Generate DOCX and PDF CV + cover letter files for an approved package."""
+        pkg = self._repo.get_package(package_id)
+        if pkg is None:
+            raise LookupError(f"Tailored package {package_id!r} not found")
+        job = self._session.get(JobOpportunityModel, pkg.job_id)
+        if job is None:
+            raise LookupError(f"Job opportunity {pkg.job_id!r} not found")
+        profile = self._profile_svc.get_or_seed_profile()
+
+        docx_cv, pdf_cv, docx_cl, pdf_cl = export_approved_package_documents(
+            pkg=pkg, profile=profile, job=job
+        )
+        pkg.docx_cv_path = str(docx_cv)
+        pkg.pdf_cv_path = str(pdf_cv)
+        pkg.docx_cover_letter_path = str(docx_cl)
+        pkg.pdf_cover_letter_path = str(pdf_cl)
+        self._session.flush()
+        return DocumentExportOut(
+            package_id=pkg.id,
+            approval_status=pkg.approval_status,
+            docx_cv_available=docx_cv.exists(),
+            pdf_cv_available=pdf_cv.exists(),
+            docx_cover_letter_available=docx_cl.exists(),
+            pdf_cover_letter_available=pdf_cl.exists(),
+        )
+
+    def get_authorized_download(self, package_id: str, doc_type: str, fmt: str):
+        pkg = self._repo.get_package(package_id)
+        if pkg is None:
+            raise LookupError(f"Tailored package {package_id!r} not found")
+        job = self._session.get(JobOpportunityModel, pkg.job_id)
+        if job is None:
+            raise LookupError(f"Job opportunity {pkg.job_id!r} not found")
+        return resolve_authorized_download_path(pkg=pkg, job=job, doc_type=doc_type, fmt=fmt)
 
     def prepare_application_record(
         self, *, job_id: str, tailored_package_id: str | None = None, notes: str | None = None
@@ -470,12 +579,19 @@ class TailoringService:
         if existing is None:
             existing = ApplicationRecordModel(
                 job_id=job.id,
+                status=ApplicationStatus.READY_FOR_REVIEW.value if pkg else ApplicationStatus.PREPARING.value,
                 auto_submit_blocked=True,
             )
             self._session.add(existing)
 
         existing.tailored_package_id = pkg.id if pkg else None
         existing.package_approved = bool(pkg and pkg.approval_status == ApprovalStatus.APPROVED.value)
+        if existing.package_approved and existing.status in {
+            ApplicationStatus.DISCOVERED.value,
+            ApplicationStatus.PREPARING.value,
+            ApplicationStatus.READY_FOR_REVIEW.value,
+        }:
+            existing.status = ApplicationStatus.APPROVED.value
         existing.eligibility_confirmed = job.country_eligibility_status == "explicitly_eligible"
         existing.liveness_confirmed = bool(
             job.is_active and job.application_availability == "open_verified"
@@ -509,23 +625,30 @@ class TailoringService:
 
         if payload.status is not None:
             if payload.status in {
-                ApplicationStatus.APPROVED_FOR_MANUAL_APPLY,
-                ApplicationStatus.SUBMITTED_MANUALLY,
+                ApplicationStatus.APPROVED,
+                ApplicationStatus.APPLIED_MANUALLY,
+                ApplicationStatus.ASSESSMENT,
+                ApplicationStatus.INTERVIEW,
+                ApplicationStatus.OFFER,
             }:
                 if not app_rec.package_approved:
-                    raise ValueError("Tailored package must be explicitly approved before application submission.")
-                if not app_rec.eligibility_confirmed:
-                    raise ValueError("Country eligibility must be confirmed before marking application ready/submitted.")
-                if not app_rec.liveness_confirmed:
-                    raise ValueError("Open application page liveness must be confirmed before submission.")
+                    raise ValueError("Tailored package must be explicitly approved before transitioning to this status.")
+                if job.country_eligibility_status == "excluded" or not app_rec.eligibility_confirmed:
+                    raise ValueError("Country eligibility must be confirmed before advancing application status.")
+                if not job.is_active or job.application_availability == "closed_verified" or not app_rec.liveness_confirmed:
+                    raise ValueError("Open application page liveness must be confirmed before advancing application status.")
             app_rec.status = payload.status.value
-            if payload.status == ApplicationStatus.SUBMITTED_MANUALLY and app_rec.applied_at is None:
+            if payload.status == ApplicationStatus.APPLIED_MANUALLY and app_rec.applied_at is None:
                 app_rec.applied_at = payload.applied_at or datetime.now(UTC)
 
+        if payload.external_application_url is not None:
+            app_rec.external_application_url = payload.external_application_url.strip() or None
         if payload.submission_channel is not None:
             app_rec.submission_channel = payload.submission_channel
         if payload.applied_at is not None:
             app_rec.applied_at = payload.applied_at
+        if payload.follow_up_date is not None:
+            app_rec.follow_up_date = payload.follow_up_date
         if payload.notes is not None:
             app_rec.notes = payload.notes
 

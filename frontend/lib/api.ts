@@ -68,6 +68,10 @@ export async function fetchJobStats(): Promise<JobStats> {
   return apiFetch<JobStats>("/api/v1/jobs/stats");
 }
 
+export async function fetchJob(jobId: string): Promise<JobOpportunity> {
+  return apiFetch<JobOpportunity>(`/api/v1/jobs/${jobId}`);
+}
+
 export async function runDiscovery(
   sources: string[],
   limitPerSource = 20
@@ -274,4 +278,124 @@ export async function reviewMatch(
 
 export async function fetchJobSkillsGap(jobId: string): Promise<SkillsGapItem[]> {
   return apiFetch<SkillsGapItem[]>(`/api/v1/matching/jobs/${jobId}/skills-gap`);
+}
+
+
+// ── Phase 4: Tailoring, Approval, Export & Application Tracking ───────────────
+
+import type {
+  ApplicationRecord,
+  ApplicationTrackingStatus,
+  DocumentExportStatus,
+  TailoredPackage,
+} from "@/types/tailoring";
+
+export async function fetchTailoredPackages(
+  approvalStatus?: string
+): Promise<TailoredPackage[]> {
+  const qs = approvalStatus ? `?approval_status=${encodeURIComponent(approvalStatus)}` : "";
+  return apiFetch<TailoredPackage[]>(`/api/v1/tailoring/packages${qs}`);
+}
+
+export async function generateTailoredPackage(
+  jobId: string,
+  options: { force_refresh?: boolean; allow_ineligible_draft?: boolean } = {}
+): Promise<TailoredPackage> {
+  return apiFetch<TailoredPackage>(`/api/v1/tailoring/jobs/${jobId}/generate`, {
+    method: "POST",
+    body: JSON.stringify({
+      force_refresh: Boolean(options.force_refresh),
+      allow_ineligible_draft: options.allow_ineligible_draft ?? true,
+    }),
+  });
+}
+
+export async function updateTailoredPackage(
+  packageId: string,
+  payload: {
+    tailored_headline?: string;
+    tailored_summary?: string;
+    selected_skills?: string[];
+    tailored_experience_bullets?: string[];
+    cover_letter?: string;
+    reviewer_notes?: string;
+  }
+): Promise<TailoredPackage> {
+  return apiFetch<TailoredPackage>(`/api/v1/tailoring/packages/${packageId}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function approveTailoredPackage(
+  packageId: string,
+  reviewerNotes?: string
+): Promise<TailoredPackage> {
+  return apiFetch<TailoredPackage>(`/api/v1/tailoring/packages/${packageId}/approve`, {
+    method: "POST",
+    body: JSON.stringify({ reviewer_notes: reviewerNotes ?? null }),
+  });
+}
+
+export async function rejectTailoredPackage(
+  packageId: string,
+  reviewerNotes?: string
+): Promise<TailoredPackage> {
+  return apiFetch<TailoredPackage>(`/api/v1/tailoring/packages/${packageId}/reject`, {
+    method: "POST",
+    body: JSON.stringify({ reviewer_notes: reviewerNotes ?? null }),
+  });
+}
+
+export async function exportPackageDocuments(
+  packageId: string
+): Promise<DocumentExportStatus> {
+  return apiFetch<DocumentExportStatus>(`/api/v1/tailoring/packages/${packageId}/export`, {
+    method: "POST",
+  });
+}
+
+export function getDownloadDocumentUrl(
+  packageId: string,
+  docType: "cv" | "cover_letter",
+  fmt: "docx" | "pdf"
+): string {
+  return `${API_BASE}/api/v1/tailoring/packages/${packageId}/download/${docType}/${fmt}`;
+}
+
+export async function fetchApplications(
+  status?: string
+): Promise<ApplicationRecord[]> {
+  const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+  return apiFetch<ApplicationRecord[]>(`/api/v1/applications${qs}`);
+}
+
+export async function prepareApplication(payload: {
+  job_id: string;
+  tailored_package_id?: string | null;
+  notes?: string | null;
+}): Promise<ApplicationRecord> {
+  return apiFetch<ApplicationRecord>("/api/v1/applications", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateApplication(
+  appId: string,
+  payload: {
+    status?: ApplicationTrackingStatus;
+    eligibility_confirmed?: boolean;
+    liveness_confirmed?: boolean;
+    external_application_url?: string | null;
+    submission_channel?: string | null;
+    applied_at?: string | null;
+    follow_up_date?: string | null;
+    notes?: string | null;
+  }
+): Promise<ApplicationRecord> {
+  return apiFetch<ApplicationRecord>(`/api/v1/applications/${appId}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
 }

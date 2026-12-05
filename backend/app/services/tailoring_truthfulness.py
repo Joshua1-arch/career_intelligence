@@ -9,6 +9,42 @@ from app.models.profile import CareerProfileModel
 
 _ACTIVE_STATUSES = {"cv_stated", "user_confirmed"}
 
+# Maps common terminology variants onto canonical verified CV skill keys (lowercase)
+_SKILL_SYNONYMS: dict[str, str] = {
+    "reactjs": "react",
+    "react.js": "react",
+    "nextjs": "next.js",
+    "next": "next.js",
+    "nodejs": "node.js",
+    "node": "node.js",
+    "ts": "typescript",
+    "js": "javascript",
+    "version control": "git",
+    "git version control": "git",
+    "ai evaluation": "ai output evaluation and rating",
+    "ai output evaluation": "ai output evaluation and rating",
+    "llm evaluation": "ai output evaluation and rating",
+    "prompt engineering": "prompt writing",
+    "prompting": "multi-turn prompting",
+    "data labeling": "data labelling",
+    "data annotation": "data labelling",
+    "image annotation": "image data annotation",
+    "audio data annotation": "audio annotation",
+    "video captioning": "video caption review",
+    "search quality evaluation": "webpage relevance evaluation",
+    "qa": "quality assurance",
+    "quality control": "quality assurance",
+    "technical documentation": "documentation",
+    "technical writing": "documentation",
+    "statistical analysis": "statistical analysis (spss)",
+    "clinical lab science": "medical laboratory science",
+    "biomedical research": "clinical research",
+    "blockchain": "web3",
+    "full stack development": "full-stack web development",
+    "full-stack development": "full-stack web development",
+    "teaching": "tutoring",
+}
+
 _FORBIDDEN_INFERENCE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
         "Unconfirmed degree classification claimed",
@@ -33,6 +69,7 @@ _FORBIDDEN_INFERENCE_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 class TruthfulnessVerificationResult:
     passed: bool
     verified_skills: list[str]
+    synonym_mappings: list[dict[str, str]]
     stripped_unverified_skills: list[str]
     warnings: list[str]
 
@@ -60,9 +97,10 @@ def verify_tailored_truthfulness(
     cover_letter: str,
     missing_required_skills: list[str],
 ) -> TruthfulnessVerificationResult:
-    """Validate tailored text against verified profile facts and strip hallucinated skills."""
+    """Validate tailored text against verified profile facts, honoring synonym aliases."""
     active_map = _confirmed_active_skill_map(profile)
     verified_skills: list[str] = []
+    synonym_mappings: list[dict[str, str]] = []
     stripped_skills: list[str] = []
     warnings: list[str] = []
 
@@ -75,7 +113,16 @@ def verify_tailored_truthfulness(
             if canonical not in verified_skills:
                 verified_skills.append(canonical)
             continue
-        # Allow minor casing/substring match only against confirmed skill
+
+        # Check documented terminology alias before treating as unverified
+        alias_target = _SKILL_SYNONYMS.get(clc)
+        if alias_target and alias_target in active_map:
+            canonical = active_map[alias_target]
+            if canonical not in verified_skills:
+                verified_skills.append(canonical)
+            synonym_mappings.append({"requested": candidate, "canonical_evidence": canonical})
+            continue
+
         matched_key = next(
             (k for k in active_map if (len(clc) >= 4 and clc in k) or (len(k) >= 4 and k in clc)),
             None,
@@ -113,11 +160,10 @@ def verify_tailored_truthfulness(
                 continue
             warnings.append(f"Blocked unverified inference: {msg}.")
 
-    # Flag if tailored CV headline/summary/bullets assert mastery of a known missing skill
     cv_body = "\n".join([tailored_headline or "", tailored_summary or "", *(tailored_bullets or [])]).lower()
     for missing in missing_required_skills:
         clean_m = missing.replace("(unconfirmed)", "").strip().lower()
-        if len(clean_m) < 3 or clean_m in active_map:
+        if len(clean_m) < 3 or clean_m in active_map or (_SKILL_SYNONYMS.get(clean_m) in active_map):
             continue
         if re.search(rf"\b{re.escape(clean_m)}\b", cv_body):
             warnings.append(
@@ -128,6 +174,7 @@ def verify_tailored_truthfulness(
     return TruthfulnessVerificationResult(
         passed=passed,
         verified_skills=verified_skills,
+        synonym_mappings=synonym_mappings,
         stripped_unverified_skills=stripped_skills,
         warnings=warnings,
     )

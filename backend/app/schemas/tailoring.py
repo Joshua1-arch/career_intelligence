@@ -1,4 +1,4 @@
-"""Pydantic schemas for Phase 4 job-specific CV tailoring, review, and tracking."""
+"""Pydantic schemas for Phase 4 job-specific CV tailoring, review, export, and tracking."""
 
 from __future__ import annotations
 
@@ -18,9 +18,12 @@ class ApprovalStatus(StrEnum):
 
 
 class ApplicationStatus(StrEnum):
-    PREPARED = "prepared"
-    APPROVED_FOR_MANUAL_APPLY = "approved_for_manual_apply"
-    SUBMITTED_MANUALLY = "submitted_manually"
+    DISCOVERED = "discovered"
+    PREPARING = "preparing"
+    READY_FOR_REVIEW = "ready_for_review"
+    APPROVED = "approved"
+    APPLIED_MANUALLY = "applied_manually"
+    ASSESSMENT = "assessment"
     INTERVIEW = "interview"
     OFFER = "offer"
     REJECTED = "rejected"
@@ -53,12 +56,23 @@ class TailoredPackageGenerateRequest(BaseModel):
 class TailoredPackageUpdate(BaseModel):
     tailored_headline: str | None = Field(default=None, max_length=255)
     tailored_summary: str | None = None
+    selected_skills: list[str] | None = None
+    tailored_experience_bullets: list[str] | None = None
     cover_letter: str | None = None
     reviewer_notes: str | None = None
 
 
 class ApprovalDecisionRequest(BaseModel):
     reviewer_notes: str | None = None
+
+
+class DocumentExportOut(BaseModel):
+    package_id: str
+    approval_status: str
+    docx_cv_available: bool
+    pdf_cv_available: bool
+    docx_cover_letter_available: bool
+    pdf_cover_letter_available: bool
 
 
 class TailoredPackageOut(BaseModel):
@@ -109,8 +123,10 @@ class ApplicationRecordUpdate(BaseModel):
     status: ApplicationStatus | None = None
     eligibility_confirmed: bool | None = None
     liveness_confirmed: bool | None = None
+    external_application_url: str | None = Field(default=None, max_length=1024)
     submission_channel: str | None = None
     applied_at: datetime | None = None
+    follow_up_date: datetime | None = None
     notes: str | None = None
 
 
@@ -126,6 +142,7 @@ class ApplicationRecordOut(BaseModel):
     external_application_url: str | None
     submission_channel: str | None
     applied_at: datetime | None
+    follow_up_date: datetime | None
     notes: str | None
     job: JobBriefOut | None = None
     created_at: datetime

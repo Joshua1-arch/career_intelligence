@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
 from app.api.routes import get_db
@@ -14,6 +15,7 @@ from app.schemas.tailoring import (
     ApplicationRecordOut,
     ApplicationRecordUpdate,
     ApprovalDecisionRequest,
+    DocumentExportOut,
     TailoredPackageGenerateRequest,
     TailoredPackageOut,
     TailoredPackageUpdate,
@@ -116,6 +118,51 @@ def reject_tailored_package(
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/api/v1/tailoring/packages/{package_id}/export", response_model=DocumentExportOut)
+def export_tailored_documents(
+    package_id: str,
+    db: Session = Depends(get_db),
+) -> DocumentExportOut:
+    """Export DOCX and PDF documents for an explicitly approved package."""
+    svc = TailoringService(db)
+    try:
+        return svc.export_documents(package_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/api/v1/tailoring/packages/{package_id}/download/{doc_type}/{fmt}")
+def download_tailored_document(
+    package_id: str,
+    doc_type: str,
+    fmt: str,
+    db: Session = Depends(get_db),
+) -> FileResponse:
+    """Download an exported DOCX or PDF document for an approved package."""
+    svc = TailoringService(db)
+    try:
+        path = svc.get_authorized_download(package_id, doc_type, fmt)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    media = (
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        if fmt == "docx"
+        else "application/pdf"
+    )
+    return FileResponse(path=str(path), media_type=media, filename=path.name)
 
 
 @router.get("/api/v1/applications", response_model=list[ApplicationRecordOut])

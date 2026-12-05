@@ -116,6 +116,7 @@ class TailoringRepository:
             external_application_url=row.external_application_url,
             submission_channel=row.submission_channel,
             applied_at=row.applied_at,
+            follow_up_date=row.follow_up_date,
             notes=row.notes,
             job=JobBriefOut.model_validate(job_row) if job_row else None,
             created_at=row.created_at,

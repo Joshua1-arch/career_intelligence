@@ -6,6 +6,7 @@ import { usePathname } from "next/navigation";
 export function AppNav() {
   const pathname = usePathname();
   const isProfile = pathname?.startsWith("/profile");
+  const isApplications = pathname?.startsWith("/applications");
 
   return (
     <nav className="border-b border-slate-200 bg-white">
@@ -15,14 +16,14 @@ export function AppNav() {
             Career Intelligence
           </span>
           <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700">
-            Phase 3
+            Phase 4
           </span>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Link
             href="/"
             className={`rounded-lg px-3 py-1.5 text-sm font-medium ${
-              !isProfile
+              !isProfile && !isApplications
                 ? "bg-slate-900 text-white"
                 : "text-slate-600 hover:bg-slate-100"
             }`}
@@ -38,6 +39,16 @@ export function AppNav() {
             }`}
           >
             Career Profile & Verification
+          </Link>
+          <Link
+            href="/applications"
+            className={`rounded-lg px-3 py-1.5 text-sm font-medium ${
+              isApplications
+                ? "bg-slate-900 text-white"
+                : "text-slate-600 hover:bg-slate-100"
+            }`}
+          >
+            Applications & Tailoring
           </Link>
         </div>
       </div>
