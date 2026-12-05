@@ -562,7 +562,8 @@ def evaluate_match_deterministic(
             f"Primary role specialty ({diagnostics.unrecognized_domain_mismatch}) does not align with verified CV specializations."
         )
 
-    # Separate eligibility summary (never overrides or inflates professional match score)
+    # Separate eligibility & liveness summary (never overrides or inflates professional match score)
+    is_closed_or_expired = (not job.is_active) or (job.application_availability == "closed_verified")
     eligibility_summary: dict[str, object] = {
         "country_eligibility_status": job.country_eligibility_status,
         "source_claimed_eligibility": job.source_claimed_eligibility,
@@ -570,9 +571,17 @@ def evaluate_match_deterministic(
         "work_auth_requirements": job.work_auth_requirements,
         "eligibility_evidence": job.eligibility_evidence,
         "application_availability": job.application_availability,
-        "accessible_to_apply": job.country_eligibility_status == "explicitly_eligible",
+        "is_active": job.is_active,
+        "accessible_to_apply": (
+            job.country_eligibility_status == "explicitly_eligible"
+            and not is_closed_or_expired
+        ),
     }
 
+    if is_closed_or_expired:
+        potential_concerns.append(
+            f"Application closed or expired (availability={job.application_availability}, active={job.is_active}); not actionable for applying."
+        )
     if job.country_eligibility_status == "excluded":
         potential_concerns.append(
             f"Country eligibility excluded: {job.eligibility_evidence}"

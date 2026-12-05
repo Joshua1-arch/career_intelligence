@@ -289,6 +289,50 @@ def test_matching_cases_a_through_j_deterministic(db_session: Session) -> None:
     assert res_k.match_category in {"moderate_match", "strong_match"}
     assert "could not be verified" in res_k.explanation.lower() or "matched 7" in res_k.explanation.lower()
 
+    # Case L: Language-specific role with undocumented language (German)
+    job_lang = _seed_job(
+        db_session,
+        sid="case-lang",
+        title="Data Annotation Specialist - German Writer/Translator",
+        company="LangEval",
+        location="Worldwide",
+        description=(
+            "Requirements:\n"
+            "- Must be fluent in German for translation and German writer evaluation tasks.\n"
+            "- Experience with data labelling and quality assurance reviews."
+        ),
+    )
+    res_lang, _ = svc.match_job(job_lang.id)
+    assert "German fluency" in res_lang.missing_required_skills
+    assert any(
+        g.requirement == "German fluency" and g.classification == "missing_skill"
+        for g in res_lang.skills_gaps
+    )
+    assert res_lang.overall_score < 60.0
+
+    # Case M: Eligible skills/country, but application is closed/expired -> NOT accessible
+    job_closed = _seed_job(
+        db_session,
+        sid="case-closed",
+        title="AI Output Evaluator",
+        company="ClosedEval",
+        location="Lagos, Nigeria",
+        description=(
+            "Requirements:\n"
+            "- Multi-turn prompting and AI output evaluation against rubrics.\n"
+            "- Quality assurance and fact-checking."
+        ),
+    )
+    job_closed.is_active = False
+    job_closed.application_availability = "closed_verified"
+    db_session.flush()
+    res_closed, _ = svc.match_job(job_closed.id)
+    assert res_closed.overall_score >= 65.0
+    assert res_closed.eligibility_summary["country_eligibility_status"] == "explicitly_eligible"
+    assert res_closed.eligibility_summary["application_availability"] == "closed_verified"
+    assert res_closed.eligibility_summary["accessible_to_apply"] is False
+    assert any("closed or expired" in c.lower() for c in res_closed.potential_concerns)
+
 
 def test_matching_cases_mocked_ai_provider_consistency(db_session: Session) -> None:
     """Verify mocked OpenAI extraction + semantic enrichment remain accurate for A/E/F/J."""

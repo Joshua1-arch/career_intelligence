@@ -600,10 +600,22 @@ export function OpportunityDashboard() {
         <div className="space-y-3">
           {displayedJobs.map((job) => {
             const match = matchesByJobId[job.id];
+            const isClosedOrExpired =
+              !job.is_active || job.application_availability === "closed_verified";
+            const isInaccessible =
+              job.country_eligibility_status === "excluded" || isClosedOrExpired;
+            const isVerifiedActionable =
+              job.country_eligibility_status === "explicitly_eligible" &&
+              job.is_active &&
+              job.application_availability === "open_verified";
             return (
               <article
                 key={job.id}
-                className="rounded-xl border border-slate-200 bg-white p-5 shadow-xs transition hover:border-slate-300"
+                className={`rounded-xl border p-5 shadow-xs transition ${
+                  isInaccessible
+                    ? "border-slate-200 bg-slate-50/70"
+                    : "border-slate-200 bg-white hover:border-slate-300"
+                }`}
               >
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                   <div>
@@ -728,11 +740,34 @@ export function OpportunityDashboard() {
                       href={job.listing_url}
                       target="_blank"
                       rel="noreferrer"
-                      className="rounded-md bg-slate-900 px-3 py-1 text-xs font-medium text-white hover:bg-slate-800"
+                      className={
+                        isInaccessible
+                          ? "rounded-md border border-slate-300 bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600 hover:bg-slate-200"
+                          : "rounded-md bg-slate-900 px-3 py-1 text-xs font-medium text-white hover:bg-slate-800"
+                      }
                     >
-                      Open Listing
+                      {isInaccessible ? "View Reference Listing" : "Open Listing"}
                     </a>
                   </div>
+                </div>
+
+                {/* Explicit Actionability Banner */}
+                <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
+                  {isInaccessible ? (
+                    <span className="rounded bg-rose-100 px-2 py-0.5 font-semibold text-rose-800">
+                      {isClosedOrExpired
+                        ? "Not Actionable: Application Closed / Expired"
+                        : "Not Actionable: Excludes Nigeria"}
+                    </span>
+                  ) : isVerifiedActionable ? (
+                    <span className="rounded bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-800">
+                      Actionable: Nigeria Eligible &amp; App Verified Open
+                    </span>
+                  ) : (
+                    <span className="rounded bg-amber-50 px-2 py-0.5 font-medium text-amber-800 border border-amber-200">
+                      Pending Verification: Confirm eligibility and open application page before applying
+                    </span>
+                  )}
                 </div>
 
                 {/* Match Summary Preview */}
