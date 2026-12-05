@@ -1,16 +1,16 @@
-"""Conservative country, remote-scope, and work-authorization eligibility parser.
-
-Rule: A job described merely as "Remote" MUST NOT automatically be assumed
-available in Nigeria; it defaults to ``remote_scope='unspecified'`` and
-``eligibility_status='needs_review'`` unless explicit global/Nigeria eligibility
-is stated.
-"""
+"""Separated country, source-claim, and work-authorization eligibility parser."""
 
 from __future__ import annotations
 
 import re
 
-from app.schemas.job import CountryEligibilityResult, EligibilityStatus, RemoteScope
+from app.schemas.job import (
+    CountryEligibilityResult,
+    CountryEligibilityStatus,
+    EligibilityStatus,
+    RemoteScope,
+    WorkAuthorizationStatus,
+)
 
 _GLOBAL_PATTERNS = re.compile(
     r"\b(worldwide|global\s+remote|remote\s*[-—–(/]?\s*worldwide|anywhere\s+in\s+the\s+world|"
@@ -49,21 +49,49 @@ _WORK_AUTH_RE = re.compile(
     re.IGNORECASE,
 )
 
+_NO_SPONSORSHIP_RE = re.compile(
+    r"\b(sponsorship\s+(?:is\s+)?not\s+available|no\s+visa\s+sponsorship|without\s+sponsorship)\b",
+    re.IGNORECASE,
+)
+_CONTRACTOR_OPEN_RE = re.compile(
+    r"\b(independent\s+contractor|1099\s+or\s+international|global\s+contractor)\b",
+    re.IGNORECASE,
+)
+
 _REMOTE_MENTION_RE = re.compile(r"\bremote\b", re.IGNORECASE)
 _HYBRID_ONSITE_RE = re.compile(r"\b(hybrid|on[- ]?site|in[- ]?office)\b", re.IGNORECASE)
+
+
+def _classify_work_auth(work_auth: str | None, combined: str) -> WorkAuthorizationStatus:
+    if work_auth and re.search(
+        r"\b(authorized\s+to\s+work|right\s+to\s+work|work\s+authorization)\b",
+        work_auth,
+        re.IGNORECASE,
+    ):
+        return WorkAuthorizationStatus.REGION_WORK_AUTH_REQUIRED
+    if work_auth and _NO_SPONSORSHIP_RE.search(work_auth):
+        return WorkAuthorizationStatus.SPONSORSHIP_UNAVAILABLE
+    if work_auth:
+        return WorkAuthorizationStatus.REGION_WORK_AUTH_REQUIRED
+    if _NO_SPONSORSHIP_RE.search(combined):
+        return WorkAuthorizationStatus.SPONSORSHIP_UNAVAILABLE
+    if _CONTRACTOR_OPEN_RE.search(combined):
+        return WorkAuthorizationStatus.OPEN_OR_CONTRACTOR
+    return WorkAuthorizationStatus.UNSPECIFIED
 
 
 def parse_country_eligibility(
     location_raw: str,
     description: str = "",
 ) -> CountryEligibilityResult:
-    """Parse location and description into separate country/auth eligibility fields."""
+    """Parse location and description into separated eligibility & evidence fields."""
     loc = (location_raw or "").strip()
     desc_head = (description or "")[:3000]
     combined = f"{loc}\n{desc_head}"
 
     work_auth_match = _WORK_AUTH_RE.search(combined)
     work_auth = work_auth_match.group(1).strip() if work_auth_match else None
+    work_auth_status = _classify_work_auth(work_auth, combined)
 
     excluded_countries: list[str] = []
     if exc_match := _EXCLUDED_COUNTRY_RE.search(combined):
@@ -83,7 +111,6 @@ def parse_country_eligibility(
         if pattern.search(loc):
             matched_regions.append(label)
 
-    # Also check description for explicit non-Nigeria remote restrictions or work auth locks.
     desc_restricted_regions: list[str] = []
     for label, pattern in _RESTRICTED_COUNTRIES:
         if re.search(
@@ -113,6 +140,10 @@ def parse_country_eligibility(
             excluded_countries=excluded_countries,
             work_auth_requirements=work_auth,
             eligibility_status=EligibilityStatus.EXCLUDED,
+            source_claimed_eligibility="nigeria_excluded",
+            country_eligibility_status=CountryEligibilityStatus.EXCLUDED,
+            work_authorization_status=work_auth_status,
+            eligibility_evidence=f"Explicitly excludes Nigeria ({'; '.join(excluded_countries)}).",
         )
 
     if explicit_nigeria:
@@ -125,15 +156,26 @@ def parse_country_eligibility(
             excluded_countries=excluded_countries,
             work_auth_requirements=work_auth,
             eligibility_status=EligibilityStatus.VERIFIED_ELIGIBLE,
+            source_claimed_eligibility="nigeria_explicit",
+            country_eligibility_status=CountryEligibilityStatus.EXPLICITLY_ELIGIBLE,
+            work_authorization_status=work_auth_status,
+            eligibility_evidence=f"Explicitly mentions Nigeria/Africa/EMEA in location={loc!r}.",
         )
 
-    if is_global and not eligible_countries and not work_auth:
+    if is_global and not eligible_countries and work_auth_status == WorkAuthorizationStatus.UNSPECIFIED:
         return CountryEligibilityResult(
             remote_scope=RemoteScope.GLOBAL,
             eligible_countries=["Worldwide"],
             excluded_countries=excluded_countries,
             work_auth_requirements=work_auth,
-            eligibility_status=EligibilityStatus.VERIFIED_ELIGIBLE,
+            eligibility_status=EligibilityStatus.NEEDS_REVIEW,
+            source_claimed_eligibility="worldwide",
+            country_eligibility_status=CountryEligibilityStatus.SOURCE_CLAIMED_GLOBAL,
+            work_authorization_status=work_auth_status,
+            eligibility_evidence=(
+                f"Source claims worldwide/global remote (location={loc!r}); "
+                "employer-specific contractor/payroll eligibility still requires verification."
+            ),
         )
 
     if eligible_countries:
@@ -144,6 +186,10 @@ def parse_country_eligibility(
             excluded_countries=excluded_countries,
             work_auth_requirements=work_auth,
             eligibility_status=EligibilityStatus.EXCLUDED,
+            source_claimed_eligibility="region_restricted",
+            country_eligibility_status=CountryEligibilityStatus.EXCLUDED,
+            work_authorization_status=work_auth_status,
+            eligibility_evidence=f"Restricted to {', '.join(eligible_countries)} (location={loc!r}).",
         )
 
     if work_auth:
@@ -153,16 +199,23 @@ def parse_country_eligibility(
             excluded_countries=excluded_countries,
             work_auth_requirements=work_auth,
             eligibility_status=EligibilityStatus.NEEDS_REVIEW,
+            source_claimed_eligibility="work_auth_constrained",
+            country_eligibility_status=CountryEligibilityStatus.NEEDS_VERIFICATION,
+            work_authorization_status=work_auth_status,
+            eligibility_evidence=f"Work authorization clause detected: {work_auth!r}.",
         )
 
     if mentions_remote:
-        # Generic "Remote" without country details MUST NOT claim Nigeria eligibility.
         return CountryEligibilityResult(
             remote_scope=RemoteScope.UNSPECIFIED,
             eligible_countries=[],
             excluded_countries=excluded_countries,
             work_auth_requirements=None,
             eligibility_status=EligibilityStatus.NEEDS_REVIEW,
+            source_claimed_eligibility="remote_unspecified",
+            country_eligibility_status=CountryEligibilityStatus.NEEDS_VERIFICATION,
+            work_authorization_status=work_auth_status,
+            eligibility_evidence=f"Generic remote label (location={loc!r}) without country list; requires manual check.",
         )
 
     if mentions_onsite_hybrid:
@@ -172,6 +225,10 @@ def parse_country_eligibility(
             excluded_countries=excluded_countries,
             work_auth_requirements=None,
             eligibility_status=EligibilityStatus.NEEDS_REVIEW,
+            source_claimed_eligibility="onsite_or_hybrid",
+            country_eligibility_status=CountryEligibilityStatus.NEEDS_VERIFICATION,
+            work_authorization_status=work_auth_status,
+            eligibility_evidence=f"Onsite/hybrid role (location={loc!r}); requires manual verification.",
         )
 
     return CountryEligibilityResult(
@@ -180,4 +237,8 @@ def parse_country_eligibility(
         excluded_countries=excluded_countries,
         work_auth_requirements=None,
         eligibility_status=EligibilityStatus.NEEDS_REVIEW,
+        source_claimed_eligibility="unknown",
+        country_eligibility_status=CountryEligibilityStatus.NEEDS_VERIFICATION,
+        work_authorization_status=work_auth_status,
+        eligibility_evidence=f"No explicit country eligibility found (location={loc!r}).",
     )

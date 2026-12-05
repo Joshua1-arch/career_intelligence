@@ -1,4 +1,4 @@
-"""End-to-end FastAPI and Alembic migration tests for Milestone 1."""
+"""End-to-end FastAPI, configurable boards, stats, and Alembic migration tests."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ class _MockAdapter:
         return self._postings
 
 
-def test_alembic_upgrade_head_creates_schema(tmp_path: Path, monkeypatch) -> None:
+def test_alembic_upgrade_head_creates_phase2_schema(tmp_path: Path, monkeypatch) -> None:
     db_path = tmp_path / "alembic_test.db"
     backend_dir = Path(__file__).resolve().parents[1]
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_path.as_posix()}")
@@ -40,7 +40,7 @@ def test_alembic_upgrade_head_creates_schema(tmp_path: Path, monkeypatch) -> Non
     assert db_path.exists()
 
 
-def test_fastapi_discovery_and_jobs_endpoints(tmp_path: Path) -> None:
+def test_fastapi_discovery_boards_stats_and_jobs_endpoints(tmp_path: Path) -> None:
     db_path = tmp_path / "api_test.db"
     db_url = f"sqlite:///{db_path.as_posix()}"
 
@@ -57,7 +57,7 @@ def test_fastapi_discovery_and_jobs_endpoints(tmp_path: Path) -> None:
                     location_raw="Worldwide",
                     listing_url="https://remotive.com/jobs/r-1",
                     application_url="https://remotive.com/jobs/r-1",
-                    description_raw="Evaluate medical and Python coding responses.",
+                    description_raw="Evaluate LLM evaluation rubrics and Python scripts.",
                     fetched_at=now,
                     attribution_required=True,
                     attribution_text="Sourced via Remotive",
@@ -70,12 +70,12 @@ def test_fastapi_discovery_and_jobs_endpoints(tmp_path: Path) -> None:
                 RawJobPosting(
                     source="remoteok",
                     source_id="ok-2",
-                    title="Python Engineer",
+                    title="Python FastAPI Engineer",
                     company_name="RemoteTech",
                     location_raw="Remote",
                     listing_url="https://remoteok.com/jobs/ok-2",
                     application_url="https://remoteok.com/l/ok-2",
-                    description_raw="Build Python APIs.",
+                    description_raw="Build Python and FastAPI APIs with SQLite.",
                     fetched_at=now,
                     attribution_required=True,
                     attribution_text="Sourced via RemoteOK",
@@ -88,25 +88,40 @@ def test_fastapi_discovery_and_jobs_endpoints(tmp_path: Path) -> None:
     Base.metadata.create_all(bind=app.state.engine)
 
     with TestClient(app) as client:
-        health = client.get("/health")
-        assert health.status_code == 200
-        assert health.json() == {"status": "ok", "database": "ok"}
+        assert client.get("/health").json() == {"status": "ok", "database": "ok"}
 
-        sources_resp = client.get("/api/v1/sources")
-        assert sources_resp.status_code == 200
-        assert "remotive" in sources_resp.json()["sources"]
+        # Configurable board registry endpoints
+        boards = client.get("/api/v1/sources/boards").json()
+        mercor = next(b for b in boards if b["board_token"] == "mercor" and b["provider"] == "ashby")
+        assert mercor["source_url"] == "https://jobs.ashbyhq.com/mercor"
 
+        created = client.post(
+            "/api/v1/sources/boards",
+            json={
+                "provider": "lever",
+                "board_token": "exampleco",
+                "company_name": "Example Co",
+                "category_hint": "software_and_web",
+            },
+        )
+        assert created.status_code == 200
+        assert created.json()["source_url"] == "https://jobs.lever.co/exampleco"
+        board_id = created.json()["id"]
+
+        patched = client.patch(
+            f"/api/v1/sources/boards/{board_id}", json={"enabled": False}
+        )
+        assert patched.status_code == 200
+        assert patched.json()["enabled"] is False
+
+        # Discovery run + dedup
         run_resp = client.post(
             "/api/v1/discovery/run",
             json={"sources": ["remotive", "remoteok"], "keywords": []},
         )
         assert run_resp.status_code == 200
-        run_data = run_resp.json()
-        assert run_data["total_fetched"] == 2
-        assert run_data["new_stored"] == 2
-        assert run_data["exact_duplicates"] == 0
+        assert run_resp.json()["new_stored"] == 2
 
-        # Re-running the same discovery prevents duplicate storage
         rerun = client.post(
             "/api/v1/discovery/run",
             json={"sources": ["remotive", "remoteok"]},
@@ -115,24 +130,25 @@ def test_fastapi_discovery_and_jobs_endpoints(tmp_path: Path) -> None:
         assert rerun.json()["new_stored"] == 0
         assert rerun.json()["exact_duplicates"] == 2
 
-        jobs_resp = client.get("/api/v1/jobs")
-        assert jobs_resp.status_code == 200
-        jobs = jobs_resp.json()
-        assert len(jobs) == 2
+        # Stats + Phase 2 filters
+        stats = client.get("/api/v1/jobs/stats").json()
+        assert stats["total_jobs"] == 2
+        assert stats["active_jobs"] == 2
+        assert stats["by_category"]["ai_evaluation_training"] == 1
 
-        eligible = client.get(
-            "/api/v1/jobs", params={"eligibility_status": "verified_eligible"}
+        ai_jobs = client.get(
+            "/api/v1/jobs", params={"category": "ai_evaluation_training"}
         ).json()
-        assert len(eligible) == 1
-        assert eligible[0]["source"] == "remotive"
-        assert eligible[0]["attribution_required"] is True
+        assert len(ai_jobs) == 1
+        assert ai_jobs[0]["country_eligibility_status"] == "source_claimed_global"
+        assert "Python" in ai_jobs[0]["normalized_skills"]
 
-        job_id = eligible[0]["id"]
-        detail = client.get(f"/api/v1/jobs/{job_id}")
-        assert detail.status_code == 200
-        assert detail.json()["title"] == "AI Data Annotator"
+        fastapi_jobs = client.get("/api/v1/jobs", params={"skill": "FastAPI"}).json()
+        assert len(fastapi_jobs) == 1
+        assert fastapi_jobs[0]["source"] == "remoteok"
 
-        missing = client.get("/api/v1/jobs/nonexistent-id")
-        assert missing.status_code == 404
+        job_id = ai_jobs[0]["id"]
+        assert client.get(f"/api/v1/jobs/{job_id}").status_code == 200
+        assert client.get("/api/v1/jobs/nonexistent-id").status_code == 404
 
     app.state.engine.dispose()

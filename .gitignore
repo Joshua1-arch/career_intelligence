@@ -37,7 +37,7 @@ data/generated/*
 !data/generated/.gitkeep
 
 # Frontend / Node
-node_modules/
+node_modules
 .next/
 out/
 

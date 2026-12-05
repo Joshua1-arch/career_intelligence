@@ -1,5 +1,5 @@
-# Configurable Job Source Registry for Milestone 1
-# Greenhouse cannot auto-discover all companies; boards must be explicitly configured.
+# Configurable Job Source Registry (Phase 2)
+# Greenhouse, Ashby, and Lever boards can also be managed dynamically via /api/v1/sources/boards.
 
 sources:
   remotive:
@@ -21,11 +21,39 @@ sources:
     api_base_url: "https://boards-api.greenhouse.io/v1/boards"
     attribution_required: false
     attribution_text: "Sourced via public Greenhouse Job Board API."
-    # Known public Greenhouse board tokens (configurable without touching code)
     boards:
+      - token: "scaleai"
+        company_name: "Scale AI (Outlier)"
+        category_hint: "ai_evaluation_training"
+      - token: "labelbox"
+        company_name: "Labelbox (Alignerr)"
+        category_hint: "ai_evaluation_training"
       - token: "gitlab"
         company_name: "GitLab"
+        category_hint: "software_and_web"
       - token: "canonical"
         company_name: "Canonical"
+        category_hint: "software_and_web"
       - token: "wikimedia"
         company_name: "Wikimedia Foundation"
+        category_hint: "research_and_data"
+
+  ashby:
+    enabled: true
+    api_base_url: "https://api.ashbyhq.com/posting-api/job-board"
+    attribution_required: false
+    attribution_text: "Sourced via public Ashby Job Board API."
+    boards:
+      - token: "mercor"
+        company_name: "Mercor"
+        category_hint: "ai_evaluation_training"
+      - token: "cohere"
+        company_name: "Cohere"
+        category_hint: "research_and_data"
+
+  lever:
+    enabled: true
+    api_base_url: "https://api.lever.co/v0/postings"
+    attribution_required: false
+    attribution_text: "Sourced via public Lever Postings API."
+    boards: []

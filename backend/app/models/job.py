@@ -1,4 +1,4 @@
-"""SQLAlchemy 2.0 ORM models for companies, discovery runs, and job opportunities."""
+"""SQLAlchemy 2.0 ORM models for companies, source boards, discovery runs, and jobs."""
 
 from __future__ import annotations
 
@@ -57,6 +57,26 @@ class CompanyModel(UUIDPKMixin, TimestampMixin, Base):
     domain: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
 
+class SourceBoardModel(UUIDPKMixin, TimestampMixin, Base):
+    """Configurable ATS company board registry (Greenhouse, Ashby, Lever)."""
+
+    __tablename__ = "source_boards"
+    __table_args__ = (
+        UniqueConstraint("provider", "board_token", name="uq_source_boards_provider_token"),
+    )
+
+    provider: Mapped[str] = mapped_column(String(32), index=True)
+    board_token: Mapped[str] = mapped_column(String(128))
+    company_name: Mapped[str] = mapped_column(String(255))
+    source_url: Mapped[str] = mapped_column(Text, default="")
+    category_hint: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    last_synced_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
 class DiscoveryRunModel(UUIDPKMixin, Base):
     """Audit log of a multi-source discovery execution."""
 
@@ -76,7 +96,7 @@ class DiscoveryRunModel(UUIDPKMixin, Base):
 
 
 class JobOpportunityModel(UUIDPKMixin, TimestampMixin, Base):
-    """Normalized, deduplicated job opportunity with eligibility and attribution."""
+    """Normalized, deduplicated job opportunity with Phase 2 intelligence fields."""
 
     __tablename__ = "job_opportunities"
     __table_args__ = (
@@ -93,7 +113,11 @@ class JobOpportunityModel(UUIDPKMixin, TimestampMixin, Base):
     title: Mapped[str] = mapped_column(String(255), index=True)
     location_raw: Mapped[str] = mapped_column(String(255), default="")
 
-    # Country & remote eligibility (separated explicitly; never assume "Remote" == Nigeria)
+    # Phase 2 categorized domain & normalized skills
+    category: Mapped[str] = mapped_column(String(64), default="other", index=True)
+    normalized_skills: Mapped[list[str]] = mapped_column(JSON, default=list)
+
+    # Separated country & work-authorization eligibility fields
     remote_scope: Mapped[str] = mapped_column(String(32), default="unknown", index=True)
     eligible_countries: Mapped[list[str]] = mapped_column(JSON, default=list)
     excluded_countries: Mapped[list[str]] = mapped_column(JSON, default=list)
@@ -101,6 +125,16 @@ class JobOpportunityModel(UUIDPKMixin, TimestampMixin, Base):
     eligibility_status: Mapped[str] = mapped_column(
         String(32), default="needs_review", index=True
     )
+    source_claimed_eligibility: Mapped[str] = mapped_column(
+        String(64), default="unknown", index=True
+    )
+    country_eligibility_status: Mapped[str] = mapped_column(
+        String(64), default="needs_verification", index=True
+    )
+    work_authorization_status: Mapped[str] = mapped_column(
+        String(64), default="unspecified", index=True
+    )
+    eligibility_evidence: Mapped[str] = mapped_column(Text, default="")
 
     # Source attribution & URLs
     listing_url: Mapped[str] = mapped_column(Text)
@@ -109,7 +143,7 @@ class JobOpportunityModel(UUIDPKMixin, TimestampMixin, Base):
     attribution_required: Mapped[bool] = mapped_column(Boolean, default=False)
     attribution_text: Mapped[str | None] = mapped_column(Text, nullable=True)
 
-    # Description & non-destructive SimHash near-duplicate tracking
+    # Description & non-destructive cross-platform near-duplicate tracking
     description_raw: Mapped[str] = mapped_column(Text, default="")
     description_normalized: Mapped[str] = mapped_column(Text, default="")
     content_fingerprint: Mapped[str | None] = mapped_column(
@@ -119,6 +153,23 @@ class JobOpportunityModel(UUIDPKMixin, TimestampMixin, Base):
         String(36), ForeignKey("job_opportunities.id"), nullable=True
     )
     duplicate_similarity: Mapped[float | None] = mapped_column(Float, nullable=True)
+    duplicate_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+    # Freshness (feed age) kept separate from verified application availability
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    freshness_status: Mapped[str] = mapped_column(
+        String(32), default="fresh", index=True
+    )
+    application_availability: Mapped[str] = mapped_column(
+        String(32), default="unverified", index=True
+    )
+    expiration_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow
+    )
+    liveness_checked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
 
     posted_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
