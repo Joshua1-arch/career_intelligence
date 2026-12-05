@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes import router as discovery_router
 from app.api.routes_matching import router as matching_router
 from app.api.routes_profile import router as profile_router
+from app.api.routes_tailoring import router as tailoring_router
 from app.core.config import get_settings
 from app.database.session import create_db_engine, create_session_factory
 from app.integrations.base import JobSourceAdapter
@@ -48,6 +49,7 @@ def create_app(
     application.include_router(discovery_router)
     application.include_router(profile_router)
     application.include_router(matching_router)
+    application.include_router(tailoring_router)
     return application
 
 

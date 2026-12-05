@@ -23,16 +23,21 @@ from app.models.profile import (
     ProfileProjectModel,
     ProfileSkillModel,
 )
+from app.models.tailoring import (
+    ApplicationRecordModel,
+    TailoredPackageModel,
+)
 
 __all__ = [
+    "ApplicationRecordModel",
     "Base",
     "CareerProfileModel",
     "CompanyModel",
     "DiscoveryRunModel",
     "JobOpportunityModel",
     "JobRequirementExtractionModel",
-    "MatchResultModel",
     "MatchingRunModel",
+    "MatchResultModel",
     "ProfileCertificationModel",
     "ProfileClaimModel",
     "ProfileEducationModel",
@@ -42,4 +47,5 @@ __all__ = [
     "ProfileSkillModel",
     "SkillsGapModel",
     "SourceBoardModel",
+    "TailoredPackageModel",
 ]

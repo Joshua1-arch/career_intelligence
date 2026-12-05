@@ -53,6 +53,8 @@ def test_alembic_upgrade_head_creates_phase2_schema(tmp_path: Path, monkeypatch)
         "matching_runs",
         "match_results",
         "skills_gaps",
+        "tailored_packages",
+        "application_records",
     }:
         assert expected in tables
 
