@@ -1,0 +1,31 @@
+# Configurable Job Source Registry for Milestone 1
+# Greenhouse cannot auto-discover all companies; boards must be explicitly configured.
+
+sources:
+  remotive:
+    enabled: true
+    feed_url: "https://remotive.com/api/remote-jobs"
+    attribution_required: true
+    attribution_text: "Job listing sourced via Remotive (remotive.com). Listings are delayed 24h; link back to original listing."
+    notes: "Respect Remotive rate limits and third-party redistribution restrictions."
+
+  remoteok:
+    enabled: true
+    feed_url: "https://remoteok.com/api"
+    attribution_required: true
+    attribution_text: "Job listing sourced via RemoteOK (remoteok.com). Link back to original listing."
+    notes: "Skip index-0 legal metadata entry; preserve direct listing URL."
+
+  greenhouse:
+    enabled: true
+    api_base_url: "https://boards-api.greenhouse.io/v1/boards"
+    attribution_required: false
+    attribution_text: "Sourced via public Greenhouse Job Board API."
+    # Known public Greenhouse board tokens (configurable without touching code)
+    boards:
+      - token: "gitlab"
+        company_name: "GitLab"
+      - token: "canonical"
+        company_name: "Canonical"
+      - token: "wikimedia"
+        company_name: "Wikimedia Foundation"
