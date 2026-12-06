@@ -10,7 +10,9 @@ from sqlalchemy.orm import Session
 from app.agents.tailoring_agent import TailoringAgent
 from app.integrations.llm_provider import LLMProvider
 from app.integrations.openai_provider import OpenAIProvider
+from app.models.interview import ApplicationEventModel
 from app.models.job import JobOpportunityModel
+from app.models.job import utcnow
 from app.models.profile import CareerProfileModel
 from app.models.tailoring import ApplicationRecordModel, TailoredPackageModel
 from app.repositories.tailoring_repo import TailoringRepository
@@ -24,6 +26,7 @@ from app.schemas.tailoring import (
     TailoredPackageOut,
     TailoredPackageUpdate,
 )
+from app.services.application_status_service import transition
 from app.services.document_exporter import (
     export_approved_package_documents,
     resolve_authorized_download_path,
@@ -476,7 +479,13 @@ class TailoringService:
         if app_rec is not None:
             app_rec.package_approved = False
             if app_rec.status == ApplicationStatus.APPROVED.value:
-                app_rec.status = ApplicationStatus.READY_FOR_REVIEW.value
+                transition(
+                    self._session,
+                    app_rec,
+                    new_status=ApplicationStatus.READY_FOR_REVIEW,
+                    source="system",
+                    summary="Package edited after approval; returned for review",
+                )
             self._session.flush()
 
         return self._repo.to_package_out(pkg)
@@ -519,9 +528,21 @@ class TailoringService:
                 ApplicationStatus.PREPARING.value,
                 ApplicationStatus.READY_FOR_REVIEW.value,
             }:
-                app_rec.status = ApplicationStatus.APPROVED.value
+                transition(
+                    self._session,
+                    app_rec,
+                    new_status=ApplicationStatus.APPROVED,
+                    source="system",
+                    summary="Package approved; application approved",
+                )
             elif not app_rec.package_approved and app_rec.status == ApplicationStatus.APPROVED.value:
-                app_rec.status = ApplicationStatus.READY_FOR_REVIEW.value
+                transition(
+                    self._session,
+                    app_rec,
+                    new_status=ApplicationStatus.READY_FOR_REVIEW,
+                    source="system",
+                    summary="Package approval withdrawn; application returned for review",
+                )
             self._session.flush()
 
         return self._repo.to_package_out(pkg)
@@ -591,7 +612,13 @@ class TailoringService:
             ApplicationStatus.PREPARING.value,
             ApplicationStatus.READY_FOR_REVIEW.value,
         }:
-            existing.status = ApplicationStatus.APPROVED.value
+            transition(
+                self._session,
+                existing,
+                new_status=ApplicationStatus.APPROVED,
+                source="system",
+                summary="Application approved with its tailored package",
+            )
         existing.eligibility_confirmed = job.country_eligibility_status == "explicitly_eligible"
         existing.liveness_confirmed = bool(
             job.is_active and job.application_availability == "open_verified"
@@ -637,7 +664,13 @@ class TailoringService:
                     raise ValueError("Country eligibility must be confirmed before advancing application status.")
                 if not job.is_active or job.application_availability == "closed_verified" or not app_rec.liveness_confirmed:
                     raise ValueError("Open application page liveness must be confirmed before advancing application status.")
-            app_rec.status = payload.status.value
+            transition(
+                self._session,
+                app_rec,
+                new_status=payload.status,
+                source="user",
+                summary=f"Status changed to {payload.status.value}",
+            )
             if payload.status == ApplicationStatus.APPLIED_MANUALLY and app_rec.applied_at is None:
                 app_rec.applied_at = payload.applied_at or datetime.now(UTC)
 
@@ -647,8 +680,43 @@ class TailoringService:
             app_rec.submission_channel = payload.submission_channel
         if payload.applied_at is not None:
             app_rec.applied_at = payload.applied_at
-        if payload.follow_up_date is not None:
+        if "follow_up_date" in payload.model_fields_set:
+            previous = app_rec.follow_up_date
             app_rec.follow_up_date = payload.follow_up_date
+            previous_aware = (
+                previous
+                if previous is None or previous.tzinfo
+                else previous.replace(tzinfo=UTC)
+            )
+            new_aware = (
+                payload.follow_up_date
+                if payload.follow_up_date is None or payload.follow_up_date.tzinfo
+                else payload.follow_up_date.replace(tzinfo=UTC)
+            )
+            if previous_aware != new_aware:
+                self._session.add(
+                    ApplicationEventModel(
+                        application_id=app_rec.id,
+                        event_type="follow_up",
+                        source="user",
+                        occurred_at=utcnow(),
+                        summary=(
+                            "Next follow-up cleared"
+                            if new_aware is None
+                            else "Next follow-up updated"
+                        ),
+                        details={
+                            "previous_follow_up_date": (
+                                previous_aware.isoformat()
+                                if previous_aware is not None
+                                else None
+                            ),
+                            "next_follow_up_date": (
+                                new_aware.isoformat() if new_aware is not None else None
+                            ),
+                        },
+                    )
+                )
         if payload.notes is not None:
             app_rec.notes = payload.notes
 

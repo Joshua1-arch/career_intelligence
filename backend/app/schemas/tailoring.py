@@ -143,6 +143,8 @@ class ApplicationRecordOut(BaseModel):
     submission_channel: str | None
     applied_at: datetime | None
     follow_up_date: datetime | None
+    next_interview_at: datetime | None = None
+    latest_recruiter_response_at: datetime | None = None
     notes: str | None
     job: JobBriefOut | None = None
     created_at: datetime

@@ -1,5 +1,10 @@
 """Export all ORM models so Alembic and SQLAlchemy metadata register every table."""
 
+from app.models.interview import (
+    ApplicationEventModel,
+    InterviewBriefModel,
+    InterviewSessionModel,
+)
 from app.models.job import (
     Base,
     CompanyModel,
@@ -29,11 +34,14 @@ from app.models.tailoring import (
 )
 
 __all__ = [
+    "ApplicationEventModel",
     "ApplicationRecordModel",
     "Base",
     "CareerProfileModel",
     "CompanyModel",
     "DiscoveryRunModel",
+    "InterviewBriefModel",
+    "InterviewSessionModel",
     "JobOpportunityModel",
     "JobRequirementExtractionModel",
     "MatchingRunModel",

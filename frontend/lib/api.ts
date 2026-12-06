@@ -18,6 +18,16 @@ import type {
   ProfileLanguage,
   ProfileSkill,
 } from "@/types/profile";
+import type {
+  ApplicationEvent,
+  ApplicationInsights,
+  FollowUpQueue,
+  InterviewSession,
+  InterviewSessionStatus,
+  InterviewBrief,
+  InterviewBriefUpdateInput,
+  RecruiterResponseInput,
+} from "@/types/interview";
 
 const API_BASE =
   process.env.NEXT_PUBLIC_API_URL?.replace(/\/$/, "") ||
@@ -35,6 +45,9 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
   if (!resp.ok) {
     const detail = await resp.text();
     throw new Error(`API ${resp.status}: ${detail}`);
+  }
+  if (resp.status === 204) {
+    return undefined as T;
   }
   return resp.json() as Promise<T>;
 }
@@ -398,4 +411,157 @@ export async function updateApplication(
     method: "PATCH",
     body: JSON.stringify(payload),
   });
+}
+
+// ── Phase 4 Stage 3: Timeline, Interviews, Follow-ups & Insights ─────────────
+
+export async function fetchApplicationTimeline(
+  appId: string
+): Promise<ApplicationEvent[]> {
+  return apiFetch<ApplicationEvent[]>(`/api/v1/applications/${appId}/timeline`);
+}
+
+export async function addApplicationNote(
+  appId: string,
+  text: string
+): Promise<ApplicationEvent> {
+  return apiFetch<ApplicationEvent>(`/api/v1/applications/${appId}/notes`, {
+    method: "POST",
+    body: JSON.stringify({ text }),
+  });
+}
+
+export async function fetchInterviewSessions(
+  appId: string,
+  options: { status?: InterviewSessionStatus; deleted?: boolean } = {}
+): Promise<InterviewSession[]> {
+  const params = new URLSearchParams();
+  if (options.status) params.set("status", options.status);
+  if (options.deleted) params.set("deleted", "true");
+  const qs = params.toString();
+  return apiFetch<InterviewSession[]>(
+    `/api/v1/applications/${appId}/interviews${qs ? `?${qs}` : ""}`
+  );
+}
+
+export async function fetchUpcomingInterviews(
+  appId: string
+): Promise<InterviewSession[]> {
+  return apiFetch<InterviewSession[]>(
+    `/api/v1/applications/${appId}/interviews/upcoming`
+  );
+}
+
+export async function createInterviewSession(
+  appId: string,
+  payload: {
+    label: string;
+    round_number?: number;
+    scheduled_at?: string | null;
+    interviewer_name?: string | null;
+    interviewer_role?: string | null;
+    mode?: string | null;
+    questions?: unknown[];
+    overall_reflection?: string | null;
+    struggled_areas?: string[];
+    improvement_notes?: string | null;
+  }
+): Promise<InterviewSession> {
+  return apiFetch<InterviewSession>(`/api/v1/applications/${appId}/interviews`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateInterviewSession(
+  appId: string,
+  sessionId: string,
+  payload: Record<string, unknown>
+): Promise<InterviewSession> {
+  return apiFetch<InterviewSession>(
+    `/api/v1/applications/${appId}/interviews/${sessionId}`,
+    { method: "PATCH", body: JSON.stringify(payload) }
+  );
+}
+
+export async function deleteInterviewSession(
+  appId: string,
+  sessionId: string
+): Promise<void> {
+  await apiFetch<void>(`/api/v1/applications/${appId}/interviews/${sessionId}`, {
+    method: "DELETE",
+  });
+}
+
+export async function fetchFollowUpQueue(): Promise<FollowUpQueue> {
+  return apiFetch<FollowUpQueue>("/api/v1/applications/follow-ups");
+}
+
+export async function recordFollowUp(
+  appId: string,
+  payload: {
+    occurred_at?: string;
+    notes?: string | null;
+    next_follow_up_date?: string | null;
+  }
+): Promise<ApplicationEvent> {
+  return apiFetch<ApplicationEvent>(`/api/v1/applications/${appId}/follow-ups`, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function recordRecruiterResponse(
+  appId: string,
+  payload: RecruiterResponseInput
+): Promise<ApplicationEvent> {
+  return apiFetch<ApplicationEvent>(
+    `/api/v1/applications/${appId}/recruiter-responses`,
+    { method: "POST", body: JSON.stringify(payload) }
+  );
+}
+
+export async function fetchApplicationInsights(): Promise<ApplicationInsights> {
+  return apiFetch<ApplicationInsights>("/api/v1/applications/insights");
+}
+
+export async function fetchInterviewBrief(
+  appId: string
+): Promise<InterviewBrief | null> {
+  try {
+    return await apiFetch<InterviewBrief>(
+      `/api/v1/applications/${appId}/interview-brief`
+    );
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith("API 404:")) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+export async function generateInterviewBrief(
+  appId: string,
+  options: { forceRefresh?: boolean } = {}
+): Promise<InterviewBrief> {
+  return apiFetch<InterviewBrief>(
+    `/api/v1/applications/${appId}/interview-brief/generate`,
+    {
+      method: "POST",
+      body: JSON.stringify({ force_refresh: options.forceRefresh ?? false }),
+    }
+  );
+}
+
+export async function updateInterviewBrief(
+  appId: string,
+  payload: InterviewBriefUpdateInput
+): Promise<InterviewBrief> {
+  return apiFetch<InterviewBrief>(
+    `/api/v1/applications/${appId}/interview-brief`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }
+  );
 }

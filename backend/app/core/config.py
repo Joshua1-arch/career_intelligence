@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     openai_base_url: str | None = None
     openai_timeout_seconds: float = 30.0
     openai_max_retries: int = 3
+    interview_brief_daily_limit: int = 100
 
     model_config = SettingsConfigDict(
         env_file=(str(_BACKEND_DIR.parent / ".env"), ".env"),

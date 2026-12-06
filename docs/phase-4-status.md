@@ -1,6 +1,9 @@
 # Phase 4 Status — Job-Specific Tailoring, Approval, Export & Application Tracking
 
-**Status:** Stage 1 and Stage 2 implemented and verified end to end.
+**Status:** Stages 1 and 2 implemented and verified end to end. Stage 3 is
+implemented with automated tests passing and AC-14 fully evidenced. AC-15
+remains partially evidenced because the historical pre-migration backup is
+missing and cannot be recreated.
 
 ## Implemented Components
 
@@ -10,7 +13,8 @@
   - `tailored_packages` — grounded tailored CV, cover letter, comparison diff, truthfulness audit, approval record, export paths, and AI telemetry.
   - `application_records` — human-supervised tracking record with approval, eligibility, and liveness gates.
 - `backend/alembic/versions/0005_phase4_stage2_tracking.py` adds `application_records.follow_up_date`.
-- Verified migration chain: `0001_initial -> 0002_phase2_intelligence -> 0003_phase3_profile_and_matching -> 0004_phase4_tailoring_and_applications -> 0005_phase4_stage2_tracking (head)`.
+- `backend/alembic/versions/0006_phase4_stage3_interview_prep.py` adds `application_events`, `interview_briefs`, and `interview_sessions` (additive).
+- Verified migration chain: `0001_initial -> 0002_phase2_intelligence -> 0003_phase3_profile_and_matching -> 0004_phase4_tailoring_and_applications -> 0005_phase4_stage2_tracking -> 0006_phase4_stage3_interview_prep (head)`.
 
 ### 2. Grounded Tailoring & Truthfulness Guard
 
@@ -52,16 +56,82 @@
 - `frontend/components/AppNav.tsx` links to **Applications & Tailoring**.
 - `frontend/types/tailoring.ts` and `frontend/lib/api.ts` cover all Phase 4 endpoints.
 
+### 8. Stage 3 - Interview Preparation, Sessions, Timeline & Insights
+
+- `backend/alembic/versions/0006_phase4_stage3_interview_prep.py` adds
+  `application_events`, `interview_briefs`, and `interview_sessions`
+  (additive). Recruiter responses are recorded as `recruiter_response` events in
+  `application_events` rather than a separate table.
+- `backend/app/services/interview_prep_service.py` generates and persists one
+  grounded interview brief per application, with deterministic fallback,
+  eligibility rules, profile/job stale detection, truthfulness checks,
+  concurrent-generation protection, and a daily cap. Private notes are never
+  used as model evidence.
+- `backend/app/services/interview_service.py` owns interview session lifecycle
+  (scheduled, completed, cancelled, soft delete), upcoming filtering, timeline
+  event logging, and recruiter responses.
+- API routes:
+  - `GET|PATCH /api/v1/applications/{id}/interview-brief`;
+  - `POST /api/v1/applications/{id}/interview-brief/generate`;
+  - interview session CRUD and status actions under
+    `/api/v1/applications/{id}/interviews`;
+  - `POST /api/v1/applications/{id}/recruiter-responses`;
+  - `GET /api/v1/applications/{id}/timeline`;
+  - `GET /api/v1/applications/insights`.
+- Frontend:
+  - `PrepareWorkspace.tsx` renders the interview brief, stale warning, editable
+    checklist, and private notes;
+  - `InterviewWorkspace.tsx` renders scheduled/completed/cancelled sessions and
+    the session editor;
+  - `ApplicationTimeline.tsx` renders all events, muted Baseline rows, and both
+    dates for reschedules;
+  - `ApplicationInsights.tsx` renders the outcome metrics and follow-up queues;
+  - `ApplicationsWorkspace.tsx` now exposes the four-tab workspace with full
+    keyboard tab support.
+
 ## Verification
 
-- Backend: `pytest` — **55 passed, 1 skipped** (live-LLM test skipped when `OPENAI_API_KEY` is unconfigured).
-- Migration: `alembic current` reports `0005_phase4_stage2_tracking (head)`.
+- Backend: `pytest` — **112 passed, 1 skipped** (live-LLM test in `backend/tests/test_openai_live_integration.py` is skipped unless `RUN_LIVE_OPENAI=1` is set and a valid `OPENAI_API_KEY` is configured).
+- Migration: `alembic current` reports `0006_phase4_stage3_interview_prep (head)`.
 - Frontend: `tsc --noEmit` clean; `next build` succeeds with `/`, `/applications`, `/profile` prerendered.
 - Live end-to-end run against the running API:
   - Generated an AI-hybrid package for an eligible Canonical role, approved it, exported all four documents, and downloaded them — verified real DOCX (`PK` ZIP) and PDF (`%PDF`) signatures (CV 38 KB DOCX / 3 KB PDF, cover letter 37 KB DOCX / 2 KB PDF).
   - Confirmed the exclusion guard: the Cohere listing (`country_eligibility_status=excluded`) returns HTTP 400 on export.
   - Created an application record, confirmed the status-advance guard blocks `applied_manually` before liveness confirmation, then advanced through `applied_manually -> assessment -> interview -> offer -> withdrawn` with `follow_up_date` persisted.
   - Browser check of `/applications`: real data renders, Exports panel downloads a DOCX, tracker reflects the saved record, and "Auto-Submit: BLOCKED" is shown.
+
+- Stage 3 production-build browser checks (AC-14): brief generation and reload
+  persistence, notes and checklist persistence, scheduled session creation and
+  reload, reschedule and cancellation, completed read-only state, cleared date
+  retaining history, recorded follow-up contact clearing the overdue bucket,
+  recruiter response recording without advancing progression, upcoming-only
+  filtering that excludes past, completed, cancelled, soft-deleted, and dateless
+  sessions, timeline Baseline badge, local timezone rendering under
+  `Africa/Lagos`, keyboard tab navigation, and no horizontal scroll at 375 px on
+  all four tabs.
+- Controlled AC-14 follow-up/response check on 2026-12-05: recording a follow-up
+  at `21:36:11.283Z` moved the queue from Overdue 1 to Overdue 0 / This week 1;
+  recording an interview-invite response at `21:36:21.549Z` produced 1 confirmed
+  response at 100% and a 4.9-day median while progression stayed 0% and status
+  stayed `applied_manually`. Both timeline events survived a reload, and a
+  duplicate response returned HTTP 409.
+- Controlled AC-14 Upcoming check on 2026-12-05: with six controlled sessions,
+  the new Upcoming filter showed only the future scheduled session
+  (`2026-12-10T09:00:00Z`, `Dec 10, 2026, 10:00 AM` Africa/Lagos) before and
+  after a full reload. Past, completed, cancelled, soft-deleted, and dateless
+  sessions stayed out of Upcoming.
+- Controlled AC-14 median check on 2026-12-05: before cancelling the earliest
+  session (`2026-12-06T09:00:00Z`), scheduled/completed medians were 5.375/10.375
+  days; after UI cancellation they were 9.375/10.375 days, with 1 cancelled, and
+  the Insights view rendered 9.4/10.4. The application stayed
+  `applied_manually`.
+- Controlled AC-14 UTC bucket check on 2026-12-05: anchored at
+  `2026-12-05T21:20:28.429934Z`, the overdue, exact seven-day, and five-minutes-
+  beyond rows produced 1/1/1 in API and browser, displayed as 10:18 PM, 10:20 PM,
+  and 10:25 PM under `Africa/Lagos`.
+- Final verification on 2026-12-05: `pytest -q` 112 passed, 1 skipped in 27.94 s;
+  `npm run typecheck` clean; `npm run build` passed in 57 s.
+- AC-15 remains partial because no historical pre-migration backup exists.
 
 ## Known Limitations
 

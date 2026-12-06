@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes import router as discovery_router
+from app.api.routes_interview import router as interview_router
 from app.api.routes_matching import router as matching_router
 from app.api.routes_profile import router as profile_router
 from app.api.routes_tailoring import router as tailoring_router
@@ -50,6 +51,7 @@ def create_app(
     application.include_router(profile_router)
     application.include_router(matching_router)
     application.include_router(tailoring_router)
+    application.include_router(interview_router)
     return application
 
 

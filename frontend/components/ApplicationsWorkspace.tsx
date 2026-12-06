@@ -15,6 +15,10 @@ import {
   updateApplication,
   updateTailoredPackage,
 } from "@/lib/api";
+import { ApplicationInsights } from "@/components/ApplicationInsights";
+import { ApplicationTimeline } from "@/components/ApplicationTimeline";
+import { InterviewWorkspace } from "@/components/InterviewWorkspace";
+import { PrepareWorkspace } from "@/components/PrepareWorkspace";
 import type { JobOpportunity } from "@/types/job";
 import type {
   ApplicationRecord,
@@ -48,6 +52,15 @@ const SEVERITY_BADGE: Record<string, string> = {
   advisory: "border-sky-200 bg-sky-50 text-sky-900",
 };
 
+type WorkspaceTab = "pipeline" | "prepare" | "interviews" | "insights";
+
+const WORKSPACE_TABS: Array<{ key: WorkspaceTab; label: string }> = [
+  { key: "pipeline", label: "Pipeline" },
+  { key: "prepare", label: "Prepare" },
+  { key: "interviews", label: "Interviews" },
+  { key: "insights", label: "Insights" },
+];
+
 export function ApplicationsWorkspace() {
   const searchParams = useSearchParams();
   const initialJobId = searchParams.get("jobId");
@@ -57,6 +70,8 @@ export function ApplicationsWorkspace() {
   const [selectedJobId, setSelectedJobId] = useState<string | null>(initialJobId);
   const [pendingJob, setPendingJob] = useState<JobOpportunity | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>("");
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>("pipeline");
+  const [timelineRefreshKey, setTimelineRefreshKey] = useState(0);
   const [loading, setLoading] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -339,6 +354,7 @@ export function ApplicationsWorkspace() {
         notes: appNotesDraft.trim() || null,
       });
       await loadWorkspace();
+      setTimelineRefreshKey((value) => value + 1);
       setNotice("Application preparation & tracking status saved (automatic submission remains disabled).");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update application status");
@@ -394,6 +410,56 @@ export function ApplicationsWorkspace() {
         </select>
       </header>
 
+      <nav
+        className="flex flex-wrap gap-1 border-b border-slate-200 pb-2"
+        aria-label="Applications workspace tabs"
+        role="tablist"
+        onKeyDown={(event) => {
+          const currentIndex = WORKSPACE_TABS.findIndex(
+            (tab) => tab.key === activeTab
+          );
+          let nextIndex: number | null = null;
+          if (event.key === "ArrowRight") {
+            nextIndex = (currentIndex + 1) % WORKSPACE_TABS.length;
+          } else if (event.key === "ArrowLeft") {
+            nextIndex =
+              (currentIndex - 1 + WORKSPACE_TABS.length) %
+              WORKSPACE_TABS.length;
+          } else if (event.key === "Home") {
+            nextIndex = 0;
+          } else if (event.key === "End") {
+            nextIndex = WORKSPACE_TABS.length - 1;
+          }
+          if (nextIndex === null) return;
+          event.preventDefault();
+          const nextTab = WORKSPACE_TABS[nextIndex];
+          setActiveTab(nextTab.key);
+          document.getElementById(`workspace-tab-${nextTab.key}`)?.focus();
+        }}
+      >
+        {WORKSPACE_TABS.map((tab) => (
+          <button
+            key={tab.key}
+            id={`workspace-tab-${tab.key}`}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab.key}
+            aria-controls={
+              activeTab === tab.key ? `workspace-panel-${tab.key}` : undefined
+            }
+            tabIndex={activeTab === tab.key ? 0 : -1}
+            onClick={() => setActiveTab(tab.key)}
+            className={`rounded-lg px-3 py-1.5 text-sm font-medium ${
+              activeTab === tab.key
+                ? "bg-slate-900 text-white"
+                : "text-slate-700 hover:bg-slate-100"
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </nav>
+
       {error && (
         <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
           {error}
@@ -405,7 +471,18 @@ export function ApplicationsWorkspace() {
         </div>
       )}
 
-      {packages.length === 0 && !pendingJob ? (
+      <div
+        role="tabpanel"
+        id={`workspace-panel-${activeTab}`}
+        aria-labelledby={`workspace-tab-${activeTab}`}
+      >
+      {activeTab === "interviews" ? (
+        <InterviewWorkspace applications={applications} />
+      ) : activeTab === "prepare" ? (
+        <PrepareWorkspace applications={applications} />
+      ) : activeTab === "insights" ? (
+        <ApplicationInsights />
+      ) : packages.length === 0 && !pendingJob ? (
         <div className="rounded-xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-600">
           No tailored application packages yet. Go to <strong>Opportunities &amp; Matching</strong> and click{" "}
           <strong>Prepare Application</strong> on an eligible opportunity to generate your first tailored CV &amp; cover letter.
@@ -921,6 +998,12 @@ export function ApplicationsWorkspace() {
                   {busyAction === "track" ? "Saving..." : "Save Application Tracker"}
                 </button>
               </form>
+              <div className="mt-6">
+                <ApplicationTimeline
+                  applicationId={selectedApp?.id || null}
+                  refreshKey={timelineRefreshKey}
+                />
+              </div>
             </section>
           ) : pendingJob ? (
             <section className="space-y-5 lg:col-span-8">
@@ -989,6 +1072,7 @@ export function ApplicationsWorkspace() {
           ) : null}
         </div>
       )}
+      </div>
     </div>
   );
 }

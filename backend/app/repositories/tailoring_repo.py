@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.models.job import JobOpportunityModel
+from app.models.interview import ApplicationEventModel, InterviewSessionModel
+from app.models.job import JobOpportunityModel, utcnow
 from app.models.tailoring import ApplicationRecordModel, TailoredPackageModel
 from app.schemas.matching import JobBriefOut
 from app.schemas.tailoring import ApplicationRecordOut, TailoredPackageOut
@@ -104,6 +105,24 @@ class TailoringRepository:
         self, row: ApplicationRecordModel, job: JobOpportunityModel | None = None
     ) -> ApplicationRecordOut:
         job_row = job or self._session.get(JobOpportunityModel, row.job_id)
+        next_interview_at = self._session.scalar(
+            select(func.min(InterviewSessionModel.scheduled_at)).where(
+                InterviewSessionModel.application_id == row.id,
+                InterviewSessionModel.deleted_at.is_(None),
+                InterviewSessionModel.status == "scheduled",
+                InterviewSessionModel.scheduled_at >= utcnow(),
+            )
+        )
+        latest_recruiter_response_at = None
+        if row.applied_at is not None:
+            latest_recruiter_response_at = self._session.scalar(
+                select(func.max(ApplicationEventModel.occurred_at)).where(
+                    ApplicationEventModel.application_id == row.id,
+                    ApplicationEventModel.event_type == "recruiter_response",
+                    ApplicationEventModel.source == "user",
+                    ApplicationEventModel.occurred_at >= row.applied_at,
+                )
+            )
         return ApplicationRecordOut(
             id=row.id,
             job_id=row.job_id,
@@ -117,6 +136,8 @@ class TailoringRepository:
             submission_channel=row.submission_channel,
             applied_at=row.applied_at,
             follow_up_date=row.follow_up_date,
+            next_interview_at=next_interview_at,
+            latest_recruiter_response_at=latest_recruiter_response_at,
             notes=row.notes,
             job=JobBriefOut.model_validate(job_row) if job_row else None,
             created_at=row.created_at,

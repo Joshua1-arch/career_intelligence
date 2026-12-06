@@ -102,6 +102,8 @@ export interface ApplicationRecord {
   submission_channel: string | null;
   applied_at: string | null;
   follow_up_date: string | null;
+  next_interview_at: string | null;
+  latest_recruiter_response_at: string | null;
   notes: string | null;
   job: JobBrief | null;
   created_at: string;

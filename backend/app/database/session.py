@@ -34,6 +34,9 @@ def create_db_engine(database_url: str, *, echo: bool = False) -> Engine:
 
 def create_session_factory(engine: Engine) -> sessionmaker[Session]:
     """Return a session factory bound to ``engine``."""
+    from app.services.application_status_service import install_status_guard
+
+    install_status_guard()
     return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
