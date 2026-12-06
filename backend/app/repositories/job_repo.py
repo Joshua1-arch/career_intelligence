@@ -6,16 +6,20 @@ import re
 from collections import Counter
 from typing import Any
 
-from sqlalchemy import or_, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
+from app.core.config import Settings
 from app.models.job import (
     CompanyModel,
     DiscoveryRunModel,
     JobOpportunityModel,
     SourceBoardModel,
+    SourceConfigModel,
     utcnow,
 )
+from app.models.matching import MatchResultModel
+from app.services.url_normalizer import canonicalize_url
 from app.schemas.job import (
     JobStatsOut,
     SourceBoardCreate,
@@ -177,6 +181,134 @@ class JobRepository:
         self._session.flush()
         return board
 
+    # ── Configurable Source Registry (All Platforms) ───────────────────────
+
+    @staticmethod
+    def _credentials_configured(env_vars: list[str], settings: Settings | None) -> bool:
+        if not env_vars or settings is None:
+            return not env_vars
+        mapping = {
+            "REDDIT_CLIENT_ID": bool(settings.reddit_client_id),
+            "REDDIT_CLIENT_SECRET": bool(settings.reddit_client_secret),
+            "X_BEARER_TOKEN": bool(settings.x_bearer_token),
+            "LINKEDIN_ACCESS_TOKEN": bool(settings.linkedin_access_token),
+            "META_ACCESS_TOKEN": bool(settings.meta_access_token),
+        }
+        return all(mapping.get(var, False) for var in env_vars)
+
+    def seed_source_configs_from_yaml(
+        self,
+        sources_cfg: dict[str, Any],
+        *,
+        settings: Settings | None = None,
+    ) -> None:
+        """Idempotently seed all configured sources into ``source_configs``."""
+        for source_name, section in sources_cfg.items():
+            if not isinstance(section, dict):
+                continue
+            env_vars = [str(v) for v in (section.get("credentials_env_vars") or [])]
+            req_creds = bool(section.get("requires_credentials", bool(env_vars)))
+            creds_ok = self._credentials_configured(env_vars, settings)
+            default_status = (
+                "ready"
+                if creds_ok
+                else ("partner_approval_required" if source_name == "linkedin" else "credentials_required")
+            )
+            if not section.get("enabled", True):
+                default_status = "disabled"
+
+            existing = self._session.execute(
+                select(SourceConfigModel).where(
+                    SourceConfigModel.source_name == source_name
+                )
+            ).scalar_one_or_none()
+            if existing is None:
+                self._session.add(
+                    SourceConfigModel(
+                        source_name=source_name,
+                        category=str(section.get("category") or "job_board"),
+                        source_type=str(section.get("source_type") or "json_api"),
+                        enabled=bool(section.get("enabled", True)),
+                        requires_credentials=req_creds,
+                        credentials_env_vars=env_vars,
+                        api_status=default_status,
+                        reliability=str(section.get("reliability") or "standard"),
+                    )
+                )
+            else:
+                existing.category = str(section.get("category") or existing.category)
+                existing.source_type = str(section.get("source_type") or existing.source_type)
+                existing.requires_credentials = req_creds
+                existing.credentials_env_vars = env_vars
+                existing.reliability = str(section.get("reliability") or existing.reliability)
+                if not existing.enabled:
+                    existing.api_status = "disabled"
+                elif not creds_ok:
+                    existing.api_status = (
+                        "partner_approval_required"
+                        if source_name == "linkedin"
+                        else "credentials_required"
+                    )
+                elif existing.api_status in {"disabled", "credentials_required", "partner_approval_required"}:
+                    existing.api_status = "ready"
+        self._session.flush()
+
+    def list_source_configs(self) -> list[SourceConfigModel]:
+        stmt = select(SourceConfigModel).order_by(
+            SourceConfigModel.category, SourceConfigModel.source_name
+        )
+        return list(self._session.execute(stmt).scalars().all())
+
+    def get_source_config(self, source_name: str) -> SourceConfigModel | None:
+        return self._session.execute(
+            select(SourceConfigModel).where(SourceConfigModel.source_name == source_name)
+        ).scalar_one_or_none()
+
+    def update_source_config(
+        self, source_name: str, *, enabled: bool, settings: Settings | None = None
+    ) -> SourceConfigModel | None:
+        cfg = self.get_source_config(source_name)
+        if cfg is None:
+            return None
+        cfg.enabled = enabled
+        if not enabled:
+            cfg.api_status = "disabled"
+        else:
+            creds_ok = self._credentials_configured(cfg.credentials_env_vars or [], settings)
+            cfg.api_status = (
+                "ready"
+                if creds_ok
+                else ("partner_approval_required" if source_name == "linkedin" else "credentials_required")
+            )
+        self._session.flush()
+        return cfg
+
+    def record_source_sync_result(
+        self,
+        source_name: str,
+        *,
+        discovered: int = 0,
+        extracted: int = 0,
+        duplicates: int = 0,
+        error: str | None = None,
+        api_status: str | None = None,
+    ) -> None:
+        cfg = self.get_source_config(source_name)
+        if cfg is None:
+            return
+        if error is None:
+            cfg.last_synced_at = utcnow()
+            cfg.last_error = None
+            cfg.api_status = api_status or "ready"
+            cfg.opportunities_discovered += discovered
+            cfg.valid_opportunities_extracted += extracted
+            cfg.duplicates_detected += duplicates
+        else:
+            cfg.last_error = error
+            if api_status:
+                cfg.api_status = api_status
+        self._session.flush()
+
     # ── Opportunity Dedup & Queries ────────────────────────────────────────
 
     def find_exact_duplicate(
@@ -199,6 +331,7 @@ class JobRepository:
         title: str = "",
         company_name: str = "",
         source: str = "",
+        application_url: str | None = None,
         threshold: float = CROSSLIST_SIMILARITY_THRESHOLD,
         scan_limit: int = 1000,
     ) -> tuple[str, float, str] | None:
@@ -210,6 +343,7 @@ class JobRepository:
                 JobOpportunityModel.title,
                 JobOpportunityModel.company_name,
                 JobOpportunityModel.source,
+                JobOpportunityModel.application_url,
             )
             .order_by(JobOpportunityModel.discovered_at.desc())
             .limit(scan_limit)
@@ -219,8 +353,18 @@ class JobRepository:
         best_sim = 0.0
         best_reason = ""
         target_co = _normalize_company_key(company_name)
+        target_app_url = canonicalize_url(application_url) if application_url else ""
 
-        for row_id, row_fp, row_title, row_co, row_source in rows:
+        for row_id, row_fp, row_title, row_co, row_source, row_app_url in rows:
+            if (
+                target_app_url
+                and row_app_url
+                and source
+                and row_source != source
+                and canonicalize_url(row_app_url) == target_app_url
+            ):
+                return row_id, 1.0, "application_url_match"
+
             if content_fingerprint and row_fp:
                 sim = simhash_similarity(content_fingerprint, row_fp)
                 if sim >= threshold and sim > best_sim:
@@ -311,6 +455,163 @@ class JobRepository:
                 if any(s.lower() == target for s in (r.normalized_skills or []))
             ]
         return rows[offset : offset + limit]
+
+    def toggle_bookmark(self, job_id: str, is_saved: bool) -> JobOpportunityModel | None:
+        job = self.get_opportunity(job_id)
+        if job is None:
+            return None
+        job.is_saved = is_saved
+        self._session.flush()
+        return job
+
+    def search_opportunities_paginated(
+        self,
+        *,
+        q: str | None = None,
+        category: str | None = None,
+        employment_type: str | None = None,
+        company: str | None = None,
+        source: str | None = None,
+        location: str | None = None,
+        work_mode: str | None = None,
+        country_eligibility_status: str | None = None,
+        application_availability: str | None = None,
+        has_compensation: bool | None = None,
+        experience_level: str | None = None,
+        posted_within_days: int | None = None,
+        freshness_status: str | None = None,
+        min_match_score: float | None = None,
+        saved_only: bool | None = None,
+        sort_by: str = "recently_discovered",
+        page: int = 1,
+        page_size: int = 5,
+    ) -> tuple[list[tuple[JobOpportunityModel, float | None, str | None]], int]:
+        """Server-side filtered, sorted, deterministically paginated opportunities."""
+        from datetime import timedelta
+
+        stmt = select(
+            JobOpportunityModel,
+            MatchResultModel.overall_score,
+            MatchResultModel.match_category,
+        ).outerjoin(
+            MatchResultModel,
+            MatchResultModel.job_id == JobOpportunityModel.id,
+        )
+
+        if source:
+            stmt = stmt.where(JobOpportunityModel.source == source)
+        if category:
+            stmt = stmt.where(JobOpportunityModel.category == category)
+        if employment_type:
+            stmt = stmt.where(JobOpportunityModel.employment_type == employment_type)
+        if company and company.strip():
+            stmt = stmt.where(
+                JobOpportunityModel.company_name.ilike(f"%{company.strip()}%")
+            )
+        if location and location.strip():
+            loc_like = f"%{location.strip()}%"
+            stmt = stmt.where(
+                or_(
+                    JobOpportunityModel.location_raw.ilike(loc_like),
+                    JobOpportunityModel.eligibility_evidence.ilike(loc_like),
+                )
+            )
+        if work_mode:
+            stmt = stmt.where(JobOpportunityModel.work_mode == work_mode)
+        if country_eligibility_status:
+            stmt = stmt.where(
+                JobOpportunityModel.country_eligibility_status
+                == country_eligibility_status
+            )
+        if application_availability:
+            stmt = stmt.where(
+                JobOpportunityModel.application_availability == application_availability
+            )
+        if has_compensation is True:
+            stmt = stmt.where(
+                or_(
+                    JobOpportunityModel.compensation_text.is_not(None),
+                    JobOpportunityModel.compensation_min.is_not(None),
+                )
+            )
+        if experience_level:
+            stmt = stmt.where(JobOpportunityModel.experience_level == experience_level)
+        if posted_within_days is not None and posted_within_days > 0:
+            cutoff = utcnow() - timedelta(days=posted_within_days)
+            stmt = stmt.where(
+                or_(
+                    JobOpportunityModel.posted_at >= cutoff,
+                    JobOpportunityModel.discovered_at >= cutoff,
+                )
+            )
+        if freshness_status:
+            stmt = stmt.where(JobOpportunityModel.freshness_status == freshness_status)
+        if min_match_score is not None:
+            stmt = stmt.where(MatchResultModel.overall_score >= min_match_score)
+        if saved_only is True:
+            stmt = stmt.where(JobOpportunityModel.is_saved.is_(True))
+        if q and q.strip():
+            like = f"%{q.strip()}%"
+            stmt = stmt.where(
+                or_(
+                    JobOpportunityModel.title.ilike(like),
+                    JobOpportunityModel.company_name.ilike(like),
+                    JobOpportunityModel.location_raw.ilike(like),
+                    JobOpportunityModel.description_normalized.ilike(like),
+                )
+            )
+
+        total = int(
+            self._session.execute(
+                select(func.count()).select_from(stmt.subquery())
+            ).scalar_one()
+        )
+
+        if sort_by == "best_match":
+            order_cols = (
+                case((MatchResultModel.overall_score.is_(None), 1), else_=0).asc(),
+                MatchResultModel.overall_score.desc(),
+                JobOpportunityModel.discovered_at.desc(),
+                JobOpportunityModel.id.asc(),
+            )
+        elif sort_by == "recently_published":
+            order_cols = (
+                case((JobOpportunityModel.posted_at.is_(None), 1), else_=0).asc(),
+                JobOpportunityModel.posted_at.desc(),
+                JobOpportunityModel.discovered_at.desc(),
+                JobOpportunityModel.id.asc(),
+            )
+        elif sort_by == "company_name":
+            order_cols = (
+                func.lower(JobOpportunityModel.company_name).asc(),
+                JobOpportunityModel.discovered_at.desc(),
+                JobOpportunityModel.id.asc(),
+            )
+        elif sort_by == "compensation":
+            comp_expr = func.coalesce(
+                JobOpportunityModel.compensation_max,
+                JobOpportunityModel.compensation_min,
+            )
+            order_cols = (
+                case((comp_expr.is_(None), 1), else_=0).asc(),
+                comp_expr.desc(),
+                JobOpportunityModel.discovered_at.desc(),
+                JobOpportunityModel.id.asc(),
+            )
+        else:
+            order_cols = (
+                JobOpportunityModel.discovered_at.desc(),
+                JobOpportunityModel.id.asc(),
+            )
+
+        page_size = min(max(1, page_size), 5)
+        offset = max(0, (page - 1) * page_size)
+        paged_stmt = stmt.order_by(*order_cols).limit(page_size).offset(offset)
+        rows = [
+            (row[0], row[1], row[2])
+            for row in self._session.execute(paged_stmt).all()
+        ]
+        return rows, total
 
     def get_stats(self) -> JobStatsOut:
         """Compute aggregate counts for the dashboard."""

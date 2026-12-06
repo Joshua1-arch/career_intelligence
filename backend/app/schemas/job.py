@@ -84,6 +84,21 @@ class RawJobPosting(BaseModel):
     fetched_at: datetime
     attribution_required: bool = False
     attribution_text: str | None = None
+    # Phase 5 optional structured hints from feeds/APIs/social posts
+    employment_type: str | None = None
+    work_mode: str | None = None
+    compensation_text: str | None = None
+    compensation_min: float | None = None
+    compensation_max: float | None = None
+    compensation_currency: str | None = None
+    experience_level: str | None = None
+    education_requirements: str | None = None
+    responsibilities: list[str] = Field(default_factory=list)
+    application_deadline: datetime | None = None
+    source_platform: str | None = None
+    source_author: str | None = None
+    is_direct_employer: bool | None = None
+    source_reliability: str | None = None
 
 
 class CountryEligibilityResult(BaseModel):
@@ -138,8 +153,84 @@ class JobOpportunityOut(BaseModel):
     liveness_checked_at: datetime | None
     posted_at: datetime | None
     discovered_at: datetime
+    employment_type: str = "unknown"
+    work_mode: str = "unknown"
+    compensation_text: str | None = None
+    compensation_min: float | None = None
+    compensation_max: float | None = None
+    compensation_currency: str | None = None
+    experience_level: str = "unspecified"
+    education_requirements: str | None = None
+    responsibilities: list[str] = Field(default_factory=list)
+    application_deadline: datetime | None = None
+    source_platform: str = ""
+    source_author: str | None = None
+    is_direct_employer: bool | None = None
+    is_incomplete: bool = False
+    scam_risk_flags: list[str] = Field(default_factory=list)
+    source_reliability: str = "standard"
+    is_saved: bool = False
+    match_score: float | None = None
+    match_category: str | None = None
 
     model_config = {"from_attributes": True}
+
+
+class PaginatedJobsOut(BaseModel):
+    """Server-side paginated job opportunities response."""
+
+    items: list[JobOpportunityOut]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
+class SourceConfigOut(BaseModel):
+    """API representation of a configured discovery source with telemetry."""
+
+    id: str
+    source_name: str
+    category: str
+    source_type: str
+    enabled: bool
+    requires_credentials: bool
+    credentials_env_vars: list[str]
+    credentials_configured: bool = True
+    api_status: str
+    reliability: str
+    last_synced_at: datetime | None
+    last_error: str | None
+    opportunities_discovered: int
+    valid_opportunities_extracted: int
+    duplicates_detected: int
+
+    model_config = {"from_attributes": True}
+
+
+class SourceConfigUpdate(BaseModel):
+    """Enable/disable a configured source without code edits."""
+
+    enabled: bool
+
+
+class JobBookmarkUpdate(BaseModel):
+    """Toggle saved/bookmarked status on a job opportunity."""
+
+    is_saved: bool
+
+
+class OpportunityIngestRequest(BaseModel):
+    """User-authorized ingestion of a social or external recruitment post."""
+
+    source_platform: str = Field(default="linkedin_manual", min_length=1, max_length=64)
+    raw_text: str = Field(min_length=20, max_length=30000)
+    post_url: str = Field(min_length=8, max_length=1024)
+    application_url: str | None = Field(default=None, max_length=1024)
+    source_author: str | None = Field(default=None, max_length=255)
+    company_name: str | None = Field(default=None, max_length=255)
+    title_hint: str | None = Field(default=None, max_length=255)
+    posted_at: datetime | None = None
 
 
 class DiscoveryRunRequest(BaseModel):

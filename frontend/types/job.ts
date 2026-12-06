@@ -34,6 +34,51 @@ export interface JobOpportunity {
   liveness_checked_at: string | null;
   posted_at: string | null;
   discovered_at: string;
+  employment_type?: string;
+  work_mode?: string;
+  compensation_text?: string | null;
+  compensation_min?: number | null;
+  compensation_max?: number | null;
+  compensation_currency?: string | null;
+  experience_level?: string;
+  education_requirements?: string | null;
+  responsibilities?: string[];
+  application_deadline?: string | null;
+  source_platform?: string;
+  source_author?: string | null;
+  is_direct_employer?: boolean | null;
+  is_incomplete?: boolean;
+  scam_risk_flags?: string[];
+  source_reliability?: string;
+  is_saved?: boolean;
+  match_score?: number | null;
+  match_category?: string | null;
+}
+
+export interface PaginatedJobsResponse {
+  items: JobOpportunity[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+}
+
+export interface SourceConfig {
+  id: string;
+  source_name: string;
+  category: string;
+  source_type: string;
+  enabled: boolean;
+  requires_credentials: boolean;
+  credentials_env_vars: string[];
+  credentials_configured: boolean;
+  api_status: string;
+  reliability: string;
+  last_synced_at: string | null;
+  last_error: string | null;
+  opportunities_discovered: number;
+  valid_opportunities_extracted: number;
+  duplicates_detected: number;
 }
 
 export interface JobStats {

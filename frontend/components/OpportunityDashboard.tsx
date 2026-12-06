@@ -1,28 +1,35 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   checkJobLiveness,
-  fetchJobs,
   fetchJobSkillsGap,
   fetchJobStats,
   fetchMatchResults,
   fetchMatchSummary,
   fetchSourceBoards,
+  fetchSourceConfigs,
+  generateTailoredPackage,
+  ingestOpportunity,
   matchSingleJob,
-  reviewMatch,
+  prepareApplication,
   runDiscovery,
   runMatchingBatch,
+  searchJobsPaginated,
+  toggleJobBookmark,
   toggleSourceBoard,
+  toggleSourceConfig,
   upsertSourceBoard,
 } from "@/lib/api";
 import { MatchDetailModal } from "@/components/MatchDetailModal";
+import { OpportunityDetailModal } from "@/components/OpportunityDetailModal";
 import type {
   DiscoveryRunSummary,
   JobOpportunity,
   JobStats,
   SourceBoard,
+  SourceConfig,
 } from "@/types/job";
 import type {
   MatchResult,
@@ -30,6 +37,8 @@ import type {
   MatchSummary,
   SkillsGapItem,
 } from "@/types/matching";
+
+const PAGE_SIZE = 5;
 
 const ELIGIBILITY_BADGE: Record<string, string> = {
   explicitly_eligible: "bg-emerald-100 text-emerald-800 border-emerald-200",
@@ -39,17 +48,17 @@ const ELIGIBILITY_BADGE: Record<string, string> = {
 };
 
 const ELIGIBILITY_LABELS: Record<string, string> = {
-  explicitly_eligible: "Explicitly accepts applicants from Nigeria",
-  source_claimed_global: "Source claims worldwide eligibility",
-  needs_verification: "Country eligibility requires verification",
-  excluded: "Explicitly excludes Nigeria",
+  explicitly_eligible: "Nigeria Eligible",
+  source_claimed_global: "Claims Worldwide",
+  needs_verification: "Needs Verification",
+  excluded: "Excludes Nigeria",
 };
 
 const AVAILABILITY_LABELS: Record<string, string> = {
-  unverified: "App availability: unverified",
-  open_verified: "App availability: verified open",
-  closed_verified: "App availability: verified closed",
-  check_inconclusive: "App availability: check inconclusive",
+  unverified: "Availability: Unverified",
+  open_verified: "Availability: Verified Open",
+  closed_verified: "Availability: Closed",
+  check_inconclusive: "Availability: Inconclusive",
 };
 
 const FRESHNESS_BADGE: Record<string, string> = {
@@ -79,119 +88,223 @@ const CATEGORY_LABELS: Record<string, string> = {
   medical_life_sciences: "Medical & Life Sciences",
   research_and_data: "Research & Data",
   software_and_web: "Software & Web",
+  content_writing_ops: "Content, Writing & Ops",
   other: "Other",
 };
 
+const API_STATUS_BADGE: Record<string, string> = {
+  ready: "bg-emerald-100 text-emerald-800",
+  credentials_required: "bg-amber-100 text-amber-900",
+  partner_approval_required: "bg-amber-100 text-amber-900",
+  error: "bg-rose-100 text-rose-800",
+  disabled: "bg-slate-100 text-slate-600",
+};
+
+type SortOption =
+  | "recently_discovered"
+  | "best_match"
+  | "recently_published"
+  | "company_name"
+  | "compensation";
+
 export function OpportunityDashboard() {
+  const router = useRouter();
+
+  // Paginated server-side state (strict 5 jobs per page)
   const [jobs, setJobs] = useState<JobOpportunity[]>([]);
+  const [page, setPage] = useState<number>(1);
+  const [totalJobs, setTotalJobs] = useState<number>(0);
+  const [totalPages, setTotalPages] = useState<number>(1);
+
   const [stats, setStats] = useState<JobStats | null>(null);
   const [boards, setBoards] = useState<SourceBoard[]>([]);
-  const [matchSummary, setMatchSummary] = useState<MatchSummary | null>(null);
+  const [sourceConfigs, setSourceConfigs] = useState<SourceConfig[]>([]);
   const [matchesByJobId, setMatchesByJobId] = useState<Record<string, MatchResult>>({});
+  const [matchSummary, setMatchSummary] = useState<MatchSummary | null>(null);
 
-  const [loading, setLoading] = useState<boolean>(true);
-  const [discovering, setDiscovering] = useState<boolean>(false);
-  const [matching, setMatching] = useState<boolean>(false);
+  // Search, Filters & Sorting (changing any resets page to 1)
+  const [searchInput, setSearchInput] = useState("");
+  const [queryText, setQueryText] = useState("");
+  const [sortBy, setSortBy] = useState<SortOption>("recently_discovered");
+  const [showAdvancedFilters, setShowAdvancedFilters] = useState(false);
+
+  const [categoryFilter, setCategoryFilter] = useState("");
+  const [employmentTypeFilter, setEmploymentTypeFilter] = useState("");
+  const [sourceFilter, setSourceFilter] = useState("");
+  const [workModeFilter, setWorkModeFilter] = useState("");
+  const [eligibilityFilter, setEligibilityFilter] = useState("");
+  const [availabilityFilter, setAvailabilityFilter] = useState("");
+  const [freshnessFilter, setFreshnessFilter] = useState("");
+  const [experienceFilter, setExperienceFilter] = useState("");
+  const [companyFilter, setCompanyFilter] = useState("");
+  const [locationFilter, setLocationFilter] = useState("");
+  const [postedWithinDays, setPostedWithinDays] = useState("");
+  const [minMatchScore, setMinMatchScore] = useState("");
+  const [hasCompensationOnly, setHasCompensationOnly] = useState(false);
+  const [savedOnly, setSavedOnly] = useState(false);
+
+  // Operational UI State
+  const [loading, setLoading] = useState(true);
+  const [discovering, setDiscovering] = useState(false);
+  const [matching, setMatching] = useState(false);
   const [checkingId, setCheckingId] = useState<string | null>(null);
   const [refreshingMatchId, setRefreshingMatchId] = useState<string | null>(null);
+  const [preparingJobId, setPreparingJobId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [lastRun, setLastRun] = useState<DiscoveryRunSummary | null>(null);
   const [lastMatchRun, setLastMatchRun] = useState<MatchRunSummary | null>(null);
-  const [showBoards, setShowBoards] = useState<boolean>(false);
 
-  // Selected match detail modal
+  // Panels & Modals
+  const [showSourcesPanel, setShowSourcesPanel] = useState(false);
+  const [showIngestModal, setShowIngestModal] = useState(false);
+  const [detailJob, setDetailJob] = useState<JobOpportunity | null>(null);
   const [selectedMatch, setSelectedMatch] = useState<MatchResult | null>(null);
   const [selectedSkillsGaps, setSelectedSkillsGaps] = useState<SkillsGapItem[]>([]);
 
-  // Discovery + Matching Filters
-  const [query, setQuery] = useState("");
-  const [source, setSource] = useState("");
-  const [category, setCategory] = useState("");
-  const [countryStatus, setCountryStatus] = useState("");
-  const [freshness, setFreshness] = useState("");
-  const [skill, setSkill] = useState("");
-  const [matchCategory, setMatchCategory] = useState("");
-  const [reviewStatusFilter, setReviewStatusFilter] = useState("");
-  const [sortBy, setSortBy] = useState<"highest_score" | "most_recent">("highest_score");
-
-  // New board form
+  // ATS Board Form
   const [newProvider, setNewProvider] = useState<"greenhouse" | "ashby" | "lever">("greenhouse");
   const [newToken, setNewToken] = useState("");
   const [newCompany, setNewCompany] = useState("");
 
-  const loadAll = useCallback(async () => {
+  // Social / Manual Ingest Form
+  const [ingestPlatform, setIngestPlatform] = useState("linkedin_manual");
+  const [ingestPostUrl, setIngestPostUrl] = useState("");
+  const [ingestApplyUrl, setIngestApplyUrl] = useState("");
+  const [ingestCompany, setIngestCompany] = useState("");
+  const [ingestTitle, setIngestTitle] = useState("");
+  const [ingestAuthor, setIngestAuthor] = useState("");
+  const [ingestText, setIngestText] = useState("");
+  const [ingesting, setIngesting] = useState(false);
+
+  const loadPagedJobs = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [jobsData, statsData, boardsData, matchList, summaryData] = await Promise.all([
-        fetchJobs({
-          q: query,
-          source,
-          category,
-          country_eligibility_status: countryStatus,
-          freshness_status: freshness,
-          skill,
-          limit: 100,
-        }),
-        fetchJobStats(),
-        fetchSourceBoards(),
-        fetchMatchResults({ sort_by: "highest_score", limit: 200 }),
-        fetchMatchSummary(),
-      ]);
-      const matchMap: Record<string, MatchResult> = {};
-      matchList.forEach((m) => {
-        matchMap[m.job_id] = m;
+      const res = await searchJobsPaginated({
+        q: queryText || undefined,
+        category: categoryFilter || undefined,
+        employment_type: employmentTypeFilter || undefined,
+        source: sourceFilter || undefined,
+        work_mode: workModeFilter || undefined,
+        country_eligibility_status: eligibilityFilter || undefined,
+        application_availability: availabilityFilter || undefined,
+        freshness_status: freshnessFilter || undefined,
+        experience_level: experienceFilter || undefined,
+        company: companyFilter || undefined,
+        location: locationFilter || undefined,
+        posted_within_days: postedWithinDays ? Number(postedWithinDays) : undefined,
+        min_match_score: minMatchScore ? Number(minMatchScore) : undefined,
+        has_compensation: hasCompensationOnly ? true : undefined,
+        saved_only: savedOnly ? true : undefined,
+        sort_by: sortBy,
+        page,
+        page_size: PAGE_SIZE,
       });
-      setJobs(jobsData);
-      setStats(statsData);
-      setBoards(boardsData);
-      setMatchesByJobId(matchMap);
-      setMatchSummary(summaryData);
+      setJobs(res.items);
+      setTotalJobs(res.total);
+      setTotalPages(res.total_pages);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load dashboard data");
+      setError(err instanceof Error ? err.message : "Failed to load opportunities");
     } finally {
       setLoading(false);
     }
-  }, [query, source, category, countryStatus, freshness, skill]);
+  }, [
+    queryText,
+    categoryFilter,
+    employmentTypeFilter,
+    sourceFilter,
+    workModeFilter,
+    eligibilityFilter,
+    availabilityFilter,
+    freshnessFilter,
+    experienceFilter,
+    companyFilter,
+    locationFilter,
+    postedWithinDays,
+    minMatchScore,
+    hasCompensationOnly,
+    savedOnly,
+    sortBy,
+    page,
+  ]);
+
+  const loadMetadata = useCallback(async () => {
+    try {
+      const [statsData, boardData, cfgData, matchData, summaryData] = await Promise.all([
+        fetchJobStats(),
+        fetchSourceBoards(),
+        fetchSourceConfigs(),
+        fetchMatchResults({ limit: 200 }),
+        fetchMatchSummary(),
+      ]);
+      setStats(statsData);
+      setBoards(boardData);
+      setSourceConfigs(cfgData);
+      setMatchSummary(summaryData);
+      const map: Record<string, MatchResult> = {};
+      for (const m of matchData) {
+        map[m.job_id] = m;
+      }
+      setMatchesByJobId(map);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load dashboard metadata");
+    }
+  }, []);
 
   useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
+    void loadPagedJobs();
+  }, [loadPagedJobs]);
 
-  const displayedJobs = useMemo(() => {
-    const filtered = jobs.filter((job) => {
-      const match = matchesByJobId[job.id];
-      if (matchCategory) {
-        if (!match || match.match_category !== matchCategory) return false;
-      }
-      if (reviewStatusFilter) {
-        const status = match?.review_status || "unreviewed";
-        if (status !== reviewStatusFilter) return false;
-      }
-      return true;
-    });
+  useEffect(() => {
+    void loadMetadata();
+  }, [loadMetadata]);
 
-    if (sortBy === "highest_score") {
-      return [...filtered].sort((a, b) => {
-        const scoreA = matchesByJobId[a.id]?.overall_score ?? -1;
-        const scoreB = matchesByJobId[b.id]?.overall_score ?? -1;
-        if (scoreB !== scoreA) return scoreB - scoreA;
-        return new Date(b.discovered_at).getTime() - new Date(a.discovered_at).getTime();
-      });
-    }
-    return filtered;
-  }, [jobs, matchesByJobId, matchCategory, reviewStatusFilter, sortBy]);
+  function resetToFirstPage(updater: () => void) {
+    updater();
+    setPage(1);
+  }
+
+  function handleSearchSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    resetToFirstPage(() => setQueryText(searchInput.trim()));
+  }
+
+  function handleClearFilters() {
+    setSearchInput("");
+    setQueryText("");
+    setCategoryFilter("");
+    setEmploymentTypeFilter("");
+    setSourceFilter("");
+    setWorkModeFilter("");
+    setEligibilityFilter("");
+    setAvailabilityFilter("");
+    setFreshnessFilter("");
+    setExperienceFilter("");
+    setCompanyFilter("");
+    setLocationFilter("");
+    setPostedWithinDays("");
+    setMinMatchScore("");
+    setHasCompensationOnly(false);
+    setSavedOnly(false);
+    setSortBy("recently_discovered");
+    setPage(1);
+  }
 
   async function handleRunDiscovery() {
     setDiscovering(true);
     setError(null);
     try {
-      const summary = await runDiscovery(
-        ["remotive", "remoteok", "greenhouse", "ashby", "lever"],
-        20
-      );
+      const enabledSources = sourceConfigs
+        .filter((sc) => sc.enabled && sc.api_status === "ready")
+        .map((sc) => sc.source_name);
+      const targets =
+        enabledSources.length > 0
+          ? enabledSources
+          : ["remotive", "remoteok", "myjobmag", "arbeitnow", "jobicy", "himalayas", "weworkremotely", "greenhouse", "ashby", "lever"];
+      const summary = await runDiscovery(targets, 15);
       setLastRun(summary);
-      await loadAll();
+      setPage(1);
+      await Promise.all([loadPagedJobs(), loadMetadata()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Discovery run failed");
     } finally {
@@ -203,13 +316,9 @@ export function OpportunityDashboard() {
     setMatching(true);
     setError(null);
     try {
-      const summary = await runMatchingBatch({
-        limit: 50,
-        only_unmatched: false,
-        force_refresh: false,
-      });
+      const summary = await runMatchingBatch({ force_refresh: false, limit: 150 });
       setLastMatchRun(summary);
-      await loadAll();
+      await Promise.all([loadPagedJobs(), loadMetadata()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Matching run failed");
     } finally {
@@ -217,33 +326,61 @@ export function OpportunityDashboard() {
     }
   }
 
+  async function handleToggleBookmark(job: JobOpportunity) {
+    try {
+      const updated = await toggleJobBookmark(job.id, !job.is_saved);
+      setJobs((prev) => prev.map((j) => (j.id === job.id ? { ...j, is_saved: updated.is_saved } : j)));
+      if (detailJob?.id === job.id) {
+        setDetailJob({ ...detailJob, is_saved: updated.is_saved });
+      }
+      if (savedOnly && !updated.is_saved) {
+        await loadPagedJobs();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Bookmark update failed");
+    }
+  }
+
+  async function handleCheckLiveness(jobId: string) {
+    setCheckingId(jobId);
+    try {
+      const updated = await checkJobLiveness(jobId);
+      setJobs((prev) => prev.map((j) => (j.id === jobId ? { ...j, ...updated } : j)));
+      if (detailJob?.id === jobId) {
+        setDetailJob({ ...detailJob, ...updated });
+      }
+      const statsData = await fetchJobStats();
+      setStats(statsData);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Liveness check failed");
+    } finally {
+      setCheckingId(null);
+    }
+  }
+
   async function handleRefreshSingleMatch(jobId: string) {
     setRefreshingMatchId(jobId);
-    setError(null);
     try {
       const updated = await matchSingleJob(jobId, true);
       setMatchesByJobId((prev) => ({ ...prev, [jobId]: updated }));
-      const summaryData = await fetchMatchSummary();
-      setMatchSummary(summaryData);
+      await loadPagedJobs();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Single-job match refresh failed");
+      setError(err instanceof Error ? err.message : "Match refresh failed");
     } finally {
       setRefreshingMatchId(null);
     }
   }
 
-  async function handleReviewMatch(
-    jobId: string,
-    nextStatus: "unreviewed" | "interesting" | "dismissed"
-  ) {
+  async function handlePrepareApplication(jobId: string) {
+    setPreparingJobId(jobId);
     setError(null);
     try {
-      const updated = await reviewMatch(jobId, nextStatus);
-      setMatchesByJobId((prev) => ({ ...prev, [jobId]: updated }));
-      const summaryData = await fetchMatchSummary();
-      setMatchSummary(summaryData);
+      const pkg = await generateTailoredPackage(jobId);
+      await prepareApplication({ job_id: jobId, tailored_package_id: pkg.id });
+      router.push(`/applications?jobId=${encodeURIComponent(jobId)}`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update match review status");
+      setError(err instanceof Error ? err.message : "Failed to prepare application");
+      setPreparingJobId(null);
     }
   }
 
@@ -254,7 +391,18 @@ export function OpportunityDashboard() {
       const gaps = await fetchJobSkillsGap(match.job_id);
       setSelectedSkillsGaps(gaps);
     } catch {
-      // Keep inline match.skills_gaps if standalone fetch fails
+      // Keep inline gaps
+    }
+  }
+
+  async function handleToggleSource(sc: SourceConfig) {
+    try {
+      const updated = await toggleSourceConfig(sc.source_name, !sc.enabled);
+      setSourceConfigs((prev) =>
+        prev.map((row) => (row.source_name === sc.source_name ? updated : row))
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to toggle source");
     }
   }
 
@@ -269,608 +417,868 @@ export function OpportunityDashboard() {
       });
       setNewToken("");
       setNewCompany("");
-      await loadAll();
+      await loadMetadata();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to add board");
+      setError(err instanceof Error ? err.message : "Failed to add ATS board");
     }
   }
 
   async function handleToggleBoard(board: SourceBoard) {
     try {
       await toggleSourceBoard(board.id, !board.enabled);
-      await loadAll();
+      await loadMetadata();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update board");
+      setError(err instanceof Error ? err.message : "Failed to update ATS board");
     }
   }
 
-  async function handleCheckLiveness(jobId: string) {
-    setCheckingId(jobId);
+  async function handleIngestSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setIngesting(true);
+    setError(null);
     try {
-      const updated = await checkJobLiveness(jobId);
-      setJobs((prev) => prev.map((j) => (j.id === jobId ? updated : j)));
-      const statsData = await fetchJobStats();
-      setStats(statsData);
+      await ingestOpportunity({
+        source_platform: ingestPlatform,
+        raw_text: ingestText,
+        post_url: ingestPostUrl,
+        application_url: ingestApplyUrl.trim() || null,
+        company_name: ingestCompany.trim() || null,
+        title_hint: ingestTitle.trim() || null,
+        source_author: ingestAuthor.trim() || null,
+      });
+      setShowIngestModal(false);
+      setIngestPostUrl("");
+      setIngestApplyUrl("");
+      setIngestCompany("");
+      setIngestTitle("");
+      setIngestAuthor("");
+      setIngestText("");
+      setPage(1);
+      await Promise.all([loadPagedJobs(), loadMetadata()]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Liveness check failed");
+      setError(err instanceof Error ? err.message : "Failed to ingest opportunity");
     } finally {
-      setCheckingId(null);
+      setIngesting(false);
     }
   }
+
+  const startIndex = totalJobs === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
+  const endIndex = totalJobs === 0 ? 0 : Math.min(page * PAGE_SIZE, totalJobs);
+
+  const sourceOptions = useMemo(() => {
+    const names = new Set<string>(sourceConfigs.map((s) => s.source_name));
+    Object.keys(stats?.by_source || {}).forEach((s) => names.add(s));
+    return Array.from(names).sort();
+  }, [sourceConfigs, stats]);
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
-      <header className="mb-8 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+    <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
+      {/* Header & Top Actions */}
+      <header className="mb-6 flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-slate-900">
-            Career Intelligence — Opportunity Discovery & Matching
+            Opportunity Discovery & Matching
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Multi-source discovery with separated country eligibility, freshness tracking, and transparent profile-based suitability scoring.
+            Unified discovery across global remote boards, MyJobMag Africa, company ATS feeds, and authorized social announcements.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
-            onClick={() => setShowBoards((v) => !v)}
-            className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            onClick={() => setShowSourcesPanel((v) => !v)}
+            className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
           >
-            {showBoards ? "Hide ATS Boards" : `ATS Boards (${boards.length})`}
+            {showSourcesPanel ? "Hide Sources" : `Sources & Boards (${sourceConfigs.length})`}
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowIngestModal(true)}
+            className="rounded-lg border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            Ingest Social Post
           </button>
           <button
             type="button"
             disabled={matching}
             onClick={() => void handleRunMatching()}
-            className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+            className="rounded-lg bg-indigo-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
           >
-            {matching ? "Matching..." : "Run Matching"}
+            {matching ? "Matching..." : "Run AI Matching"}
           </button>
           <button
             type="button"
             disabled={discovering}
             onClick={() => void handleRunDiscovery()}
-            className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+            className="rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
           >
             {discovering ? "Discovering..." : "Run Discovery"}
           </button>
         </div>
       </header>
 
+      {/* Summary Stats */}
+      <section className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
+          <p className="text-xs font-medium text-slate-500">Stored Opportunities</p>
+          <p className="mt-1 text-xl font-bold text-slate-900">{stats?.total_jobs ?? 0}</p>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
+          <p className="text-xs font-medium text-slate-500">Nigeria Eligible</p>
+          <p className="mt-1 text-xl font-bold text-emerald-700">
+            {stats?.by_country_eligibility?.explicitly_eligible ?? 0}
+          </p>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
+          <p className="text-xs font-medium text-slate-500">Average AI Match</p>
+          <p className="mt-1 text-xl font-bold text-indigo-700">
+            {matchSummary ? `${matchSummary.average_score.toFixed(1)}/100` : "—"}
+          </p>
+        </div>
+        <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-sm">
+          <p className="text-xs font-medium text-slate-500">Strong+ Matches</p>
+          <p className="mt-1 text-xl font-bold text-slate-900">
+            {(matchSummary?.by_category?.excellent_match ?? 0) +
+              (matchSummary?.by_category?.strong_match ?? 0)}
+          </p>
+        </div>
+      </section>
+
       {error && (
-        <div className="mb-6 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+        <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
           {error}
         </div>
       )}
 
       {lastRun && (
-        <div className="mb-4 rounded-lg border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700 shadow-xs">
-          <span className="font-semibold">Last discovery run:</span> fetched {lastRun.total_fetched}, stored{" "}
-          <span className="font-semibold text-emerald-700">{lastRun.new_stored}</span> new, skipped{" "}
-          {lastRun.exact_duplicates} exact duplicates, flagged {lastRun.near_duplicates_flagged} near-duplicates.
+        <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-900">
+          Discovery run complete: fetched <strong>{lastRun.total_fetched}</strong>, added{" "}
+          <strong>{lastRun.new_stored}</strong> new, skipped{" "}
+          <strong>{lastRun.exact_duplicates}</strong> exact duplicates, flagged{" "}
+          <strong>{lastRun.near_duplicates_flagged}</strong> near-duplicates.
           {lastRun.errors.length > 0 && (
-            <span className="ml-2 text-amber-700">({lastRun.errors.length} warnings)</span>
+            <span className="ml-2 text-amber-800">
+              Notes/Errors ({lastRun.errors.length}): {lastRun.errors.slice(0, 2).join(" | ")}
+            </span>
           )}
         </div>
       )}
 
       {lastMatchRun && (
-        <div className="mb-6 rounded-lg border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm text-indigo-900 shadow-xs">
-          <span className="font-semibold">Last matching run (profile v{lastMatchRun.profile_version}):</span>{" "}
-          evaluated {lastMatchRun.total_evaluated} opportunities ({lastMatchRun.ai_analyzed} AI analyzed,{" "}
-          {lastMatchRun.deterministic_only} deterministic, {lastMatchRun.cache_hits} cache hits, est. cost $
-          {lastMatchRun.estimated_cost_usd.toFixed(6)}).
+        <div className="mb-4 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-xs text-indigo-900">
+          Evaluated <strong>{lastMatchRun.total_evaluated}</strong> jobs (AI:{" "}
+          <strong>{lastMatchRun.ai_analyzed}</strong>, deterministic:{" "}
+          <strong>{lastMatchRun.deterministic_only}</strong>, cached:{" "}
+          <strong>{lastMatchRun.cache_hits}</strong>).
         </div>
       )}
 
-      {/* Summary Stats — Explicitly separating discovery, non-expiration, app liveness, eligibility, and match fit */}
-      <section className="mb-6 grid grid-cols-2 gap-4 md:grid-cols-6">
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-          <div className="text-xs font-medium uppercase text-slate-500">Retrieved from Sources</div>
-          <div className="mt-1 text-2xl font-bold text-slate-900">{stats?.total_jobs ?? 0}</div>
-          <div className="mt-0.5 text-[11px] text-slate-500">Stored from live ATS/job feeds</div>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-          <div className="text-xs font-medium uppercase text-slate-500">Feed Non-Expired</div>
-          <div className="mt-1 text-2xl font-bold text-slate-800">{stats?.active_jobs ?? 0}</div>
-          <div className="mt-0.5 text-[11px] text-slate-500">
-            Not expired per feed info; does not prove open app
+      {/* Source Management & ATS Boards Panel */}
+      {showSourcesPanel && (
+        <section className="mb-6 space-y-5 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              Source Management & Health
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Enable or disable discovery sources without code edits. Sources requiring external API credentials display their environment-variable requirements clearly.
+            </p>
+            <div className="mt-3 overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-200 text-slate-500">
+                  <tr>
+                    <th className="py-2 pr-3 font-medium">Source</th>
+                    <th className="py-2 pr-3 font-medium">Category / Type</th>
+                    <th className="py-2 pr-3 font-medium">API Status</th>
+                    <th className="py-2 pr-3 font-medium">Discovered / Valid / Dups</th>
+                    <th className="py-2 pr-3 font-medium">Last Sync / Error</th>
+                    <th className="py-2 text-right font-medium">Enabled</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {sourceConfigs.map((sc) => (
+                    <tr key={sc.id}>
+                      <td className="py-2.5 pr-3 font-semibold text-slate-900">
+                        {sc.source_name}
+                      </td>
+                      <td className="py-2.5 pr-3 text-slate-600">
+                        {sc.category} • {sc.source_type}
+                      </td>
+                      <td className="py-2.5 pr-3">
+                        <span
+                          className={`inline-block rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                            API_STATUS_BADGE[sc.api_status] || "bg-slate-100 text-slate-700"
+                          }`}
+                        >
+                          {sc.api_status}
+                        </span>
+                        {sc.requires_credentials && (
+                          <span className="ml-1.5 text-[11px] text-slate-500">
+                            ({sc.credentials_env_vars.join(", ")})
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2.5 pr-3 text-slate-700">
+                        {sc.opportunities_discovered} / {sc.valid_opportunities_extracted} /{" "}
+                        {sc.duplicates_detected}
+                      </td>
+                      <td className="py-2.5 pr-3 text-slate-500">
+                        {sc.last_error ? (
+                          <span className="text-rose-700">{sc.last_error.slice(0, 80)}</span>
+                        ) : sc.last_synced_at ? (
+                          new Date(sc.last_synced_at).toLocaleString()
+                        ) : (
+                          "Not synced yet"
+                        )}
+                      </td>
+                      <td className="py-2.5 text-right">
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleSource(sc)}
+                          className={`rounded-md px-2.5 py-1 text-[11px] font-medium ${
+                            sc.enabled
+                              ? "bg-emerald-100 text-emerald-800 hover:bg-emerald-200"
+                              : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                          }`}
+                        >
+                          {sc.enabled ? "Enabled" : "Disabled"}
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-          <div className="text-xs font-medium uppercase text-slate-500">Verified Open Apps</div>
-          <div className="mt-1 text-2xl font-bold text-emerald-700">
-            {stats?.by_application_availability?.open_verified ?? 0}
-          </div>
-          <div className="mt-0.5 text-[11px] text-amber-700">
-            Unverified: {stats?.by_application_availability?.unverified ?? 0} • Closed:{" "}
-            {stats?.by_application_availability?.closed_verified ?? 0}
-          </div>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-          <div className="text-xs font-medium uppercase text-slate-500">AI Eval & Training</div>
-          <div className="mt-1 text-2xl font-bold text-indigo-700">
-            {stats?.by_category?.ai_evaluation_training ?? 0}
-          </div>
-          <div className="mt-0.5 text-[11px] text-slate-500">Categorized AI evaluation listings</div>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
-          <div className="text-xs font-medium uppercase text-slate-500">Nigerian Eligibility</div>
-          <div className="mt-1 text-2xl font-bold text-emerald-700">
-            {stats?.by_country_eligibility?.explicitly_eligible ?? 0}
-          </div>
-          <div className="mt-0.5 text-[11px] text-sky-700">
-            Source-claimed global (unverified):{" "}
-            {stats?.by_country_eligibility?.source_claimed_global ?? 0}
-          </div>
-        </div>
-        <div className="rounded-xl border border-indigo-200 bg-white p-4 shadow-xs">
-          <div className="text-xs font-medium uppercase text-indigo-600">Matched & Scored</div>
-          <div className="mt-1 text-2xl font-bold text-indigo-700">
-            {matchSummary?.total_matched ?? 0}
-          </div>
-          <div className="mt-0.5 text-[11px] text-slate-600">
-            Avg: {matchSummary?.average_score?.toFixed(1) ?? "0.0"} • Interesting:{" "}
-            {matchSummary?.by_review_status?.interesting ?? 0}
-          </div>
-        </div>
-      </section>
 
-      {/* Configurable ATS Boards Drawer */}
-      {showBoards && (
-        <section className="mb-6 rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-          <h2 className="text-base font-semibold text-slate-900">
-            Configurable ATS Company Boards (Greenhouse / Ashby / Lever)
-          </h2>
-          <form onSubmit={(e) => void handleAddBoard(e)} className="mt-4 flex flex-wrap gap-2">
-            <select
-              value={newProvider}
-              onChange={(e) => setNewProvider(e.target.value as "greenhouse" | "ashby" | "lever")}
-              className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-            >
-              <option value="greenhouse">Greenhouse</option>
-              <option value="ashby">Ashby</option>
-              <option value="lever">Lever</option>
-            </select>
-            <input
-              type="text"
-              placeholder="Board token (e.g. mercor)"
-              value={newToken}
-              onChange={(e) => setNewToken(e.target.value)}
-              className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-            />
-            <input
-              type="text"
-              placeholder="Company name"
-              value={newCompany}
-              onChange={(e) => setNewCompany(e.target.value)}
-              className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm"
-            />
-            <button
-              type="submit"
-              className="rounded-lg bg-indigo-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-indigo-700"
-            >
-              Add / Update Board
-            </button>
-          </form>
-
-          <div className="mt-4 grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
-            {boards.map((board) => (
-              <div
-                key={board.id}
-                className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-sm"
+          <div className="border-t border-slate-200 pt-4">
+            <h3 className="text-sm font-semibold text-slate-900">
+              Company ATS Boards ({boards.length})
+            </h3>
+            <form onSubmit={handleAddBoard} className="mt-2.5 flex flex-wrap gap-2">
+              <select
+                value={newProvider}
+                onChange={(e) =>
+                  setNewProvider(e.target.value as "greenhouse" | "ashby" | "lever")
+                }
+                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
               >
-                <div>
-                  <div className="font-medium text-slate-900">{board.company_name}</div>
-                  <div className="text-xs text-slate-500">
-                    {board.provider}:{board.board_token}
-                  </div>
-                  {board.source_url && (
-                    <a
-                      href={board.source_url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-xs text-indigo-600 hover:underline"
-                    >
-                      {board.source_url}
-                    </a>
-                  )}
-                </div>
+                <option value="greenhouse">Greenhouse</option>
+                <option value="ashby">Ashby</option>
+                <option value="lever">Lever</option>
+              </select>
+              <input
+                type="text"
+                placeholder="Board token (e.g. anthropic)"
+                value={newToken}
+                onChange={(e) => setNewToken(e.target.value)}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+              />
+              <input
+                type="text"
+                placeholder="Company name"
+                value={newCompany}
+                onChange={(e) => setNewCompany(e.target.value)}
+                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs"
+              />
+              <button
+                type="submit"
+                className="rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
+              >
+                Add ATS Board
+              </button>
+            </form>
+            <div className="mt-3 flex flex-wrap gap-2">
+              {boards.map((b) => (
                 <button
+                  key={b.id}
                   type="button"
-                  onClick={() => void handleToggleBoard(board)}
-                  className={`rounded-md px-2.5 py-1 text-xs font-medium ${
-                    board.enabled
-                      ? "bg-emerald-100 text-emerald-800"
-                      : "bg-slate-100 text-slate-600"
+                  onClick={() => void handleToggleBoard(b)}
+                  className={`rounded-full border px-3 py-1 text-xs font-medium ${
+                    b.enabled
+                      ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                      : "border-slate-200 bg-slate-100 text-slate-500"
                   }`}
                 >
-                  {board.enabled ? "Enabled" : "Disabled"}
+                  {b.company_name} ({b.provider})
                 </button>
-              </div>
-            ))}
+              ))}
+            </div>
           </div>
         </section>
       )}
 
-      {/* Search & Filters */}
-      <section className="mb-6 grid gap-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs sm:grid-cols-2 lg:grid-cols-4">
-        <input
-          type="search"
-          placeholder="Search title, company, or JD..."
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-        />
-        <select
-          value={source}
-          onChange={(e) => setSource(e.target.value)}
-          className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-        >
-          <option value="">All sources</option>
-          <option value="remotive">Remotive</option>
-          <option value="remoteok">RemoteOK</option>
-          <option value="greenhouse">Greenhouse</option>
-          <option value="ashby">Ashby</option>
-          <option value="lever">Lever</option>
-        </select>
-        <select
-          value={category}
-          onChange={(e) => setCategory(e.target.value)}
-          className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-        >
-          <option value="">All categories</option>
-          <option value="ai_evaluation_training">AI Evaluation & Training</option>
-          <option value="medical_life_sciences">Medical & Life Sciences</option>
-          <option value="research_and_data">Research & Data</option>
-          <option value="software_and_web">Software & Web</option>
-          <option value="other">Other</option>
-        </select>
-        <select
-          value={countryStatus}
-          onChange={(e) => setCountryStatus(e.target.value)}
-          className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-        >
-          <option value="">All eligibility statuses</option>
-          <option value="explicitly_eligible">Explicitly Eligible</option>
-          <option value="source_claimed_global">Source-Claimed Global</option>
-          <option value="needs_verification">Needs Verification</option>
-          <option value="excluded">Excluded</option>
-        </select>
-        <select
-          value={freshness}
-          onChange={(e) => setFreshness(e.target.value)}
-          className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-        >
-          <option value="">All freshness</option>
-          <option value="fresh">Fresh</option>
-          <option value="aging">Aging</option>
-          <option value="stale">Stale</option>
-          <option value="expired">Expired</option>
-        </select>
-        <input
-          type="text"
-          placeholder="Skill (e.g. Python)"
-          value={skill}
-          onChange={(e) => setSkill(e.target.value)}
-          className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-        />
-        <select
-          value={matchCategory}
-          onChange={(e) => setMatchCategory(e.target.value)}
-          className="rounded-lg border border-slate-300 px-3 py-2 text-sm"
-        >
-          <option value="">All match bands</option>
-          <option value="excellent_match">Excellent Match (85+)</option>
-          <option value="strong_match">Strong Match (70–84)</option>
-          <option value="moderate_match">Moderate Match (55–69)</option>
-          <option value="weak_match">Weak Match (40–54)</option>
-          <option value="poor_match">Poor Match (&lt;40)</option>
-        </select>
-        <div className="flex gap-2">
-          <select
-            value={reviewStatusFilter}
-            onChange={(e) => setReviewStatusFilter(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+      {/* Prominent Search Bar + Primary Filters + Sort */}
+      <section className="mb-5 space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
+        <form onSubmit={handleSearchSubmit} className="flex flex-col gap-2 sm:flex-row">
+          <input
+            type="search"
+            aria-label="Search opportunities"
+            placeholder="Search job title, company, location, or skills..."
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            className="flex-1 rounded-lg border border-slate-300 px-4 py-2.5 text-sm text-slate-900 placeholder-slate-400 focus:border-indigo-500 focus:outline-none"
+          />
+          <button
+            type="submit"
+            className="rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-indigo-700"
           >
-            <option value="">All review states</option>
-            <option value="unreviewed">Unreviewed</option>
-            <option value="interesting">Interesting</option>
-            <option value="dismissed">Dismissed</option>
-          </select>
+            Search
+          </button>
           <select
+            aria-label="Sort opportunities"
             value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as "highest_score" | "most_recent")}
-            className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            onChange={(e) =>
+              resetToFirstPage(() => setSortBy(e.target.value as SortOption))
+            }
+            className="rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-slate-800"
           >
-            <option value="highest_score">Sort: Highest Score</option>
-            <option value="most_recent">Sort: Most Recent</option>
+            <option value="recently_discovered">Sort: Recently Discovered</option>
+            <option value="best_match">Sort: Best AI Match</option>
+            <option value="recently_published">Sort: Recently Published</option>
+            <option value="company_name">Sort: Company Name</option>
+            <option value="compensation">Sort: Compensation</option>
           </select>
+        </form>
+
+        {/* Core Filter Row */}
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
+          <select
+            aria-label="Filter by category"
+            value={categoryFilter}
+            onChange={(e) => resetToFirstPage(() => setCategoryFilter(e.target.value))}
+            className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+          >
+            <option value="">All Categories</option>
+            {Object.entries(CATEGORY_LABELS).map(([val, label]) => (
+              <option key={val} value={val}>
+                {label}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by source platform"
+            value={sourceFilter}
+            onChange={(e) => resetToFirstPage(() => setSourceFilter(e.target.value))}
+            className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+          >
+            <option value="">All Sources</option>
+            {sourceOptions.map((src) => (
+              <option key={src} value={src}>
+                {src}
+              </option>
+            ))}
+          </select>
+
+          <select
+            aria-label="Filter by work mode"
+            value={workModeFilter}
+            onChange={(e) => resetToFirstPage(() => setWorkModeFilter(e.target.value))}
+            className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+          >
+            <option value="">All Work Modes</option>
+            <option value="remote">Remote</option>
+            <option value="hybrid">Hybrid</option>
+            <option value="onsite">Onsite</option>
+          </select>
+
+          <select
+            aria-label="Filter by employment type"
+            value={employmentTypeFilter}
+            onChange={(e) =>
+              resetToFirstPage(() => setEmploymentTypeFilter(e.target.value))
+            }
+            className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+          >
+            <option value="">All Employment Types</option>
+            <option value="full_time">Full-time</option>
+            <option value="part_time">Part-time</option>
+            <option value="contract">Contract</option>
+            <option value="freelance">Freelance</option>
+            <option value="internship">Internship</option>
+          </select>
+
+          <select
+            aria-label="Filter by eligibility"
+            value={eligibilityFilter}
+            onChange={(e) =>
+              resetToFirstPage(() => setEligibilityFilter(e.target.value))
+            }
+            className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+          >
+            <option value="">All Eligibility</option>
+            <option value="explicitly_eligible">Nigeria Eligible</option>
+            <option value="source_claimed_global">Claims Worldwide</option>
+            <option value="needs_verification">Needs Verification</option>
+            <option value="excluded">Excludes Nigeria</option>
+          </select>
+
+          <button
+            type="button"
+            onClick={() => setShowAdvancedFilters((v) => !v)}
+            className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-100"
+          >
+            {showAdvancedFilters ? "Fewer Filters ▲" : "More Filters ▼"}
+          </button>
         </div>
+
+        {/* Advanced Filters Drawer */}
+        {showAdvancedFilters && (
+          <div className="grid grid-cols-2 gap-2 border-t border-slate-100 pt-3 sm:grid-cols-3 lg:grid-cols-6">
+            <input
+              type="text"
+              placeholder="Company filter..."
+              value={companyFilter}
+              onChange={(e) => resetToFirstPage(() => setCompanyFilter(e.target.value))}
+              className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+            />
+            <input
+              type="text"
+              placeholder="Country / location..."
+              value={locationFilter}
+              onChange={(e) => resetToFirstPage(() => setLocationFilter(e.target.value))}
+              className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+            />
+            <select
+              value={availabilityFilter}
+              onChange={(e) =>
+                resetToFirstPage(() => setAvailabilityFilter(e.target.value))
+              }
+              className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+            >
+              <option value="">All Availability</option>
+              <option value="open_verified">Verified Open</option>
+              <option value="unverified">Unverified</option>
+              <option value="closed_verified">Verified Closed</option>
+            </select>
+            <select
+              value={experienceFilter}
+              onChange={(e) =>
+                resetToFirstPage(() => setExperienceFilter(e.target.value))
+              }
+              className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+            >
+              <option value="">All Experience Levels</option>
+              <option value="entry">Entry / Junior</option>
+              <option value="mid">Mid-level</option>
+              <option value="senior">Senior</option>
+              <option value="lead">Lead / Principal</option>
+            </select>
+            <select
+              value={freshnessFilter}
+              onChange={(e) => resetToFirstPage(() => setFreshnessFilter(e.target.value))}
+              className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+            >
+              <option value="">All Freshness</option>
+              <option value="fresh">Fresh</option>
+              <option value="aging">Aging</option>
+              <option value="stale">Stale</option>
+            </select>
+            <select
+              value={postedWithinDays}
+              onChange={(e) =>
+                resetToFirstPage(() => setPostedWithinDays(e.target.value))
+              }
+              className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+            >
+              <option value="">Any Publication Date</option>
+              <option value="1">Last 24 hours</option>
+              <option value="7">Last 7 days</option>
+              <option value="30">Last 30 days</option>
+            </select>
+            <select
+              value={minMatchScore}
+              onChange={(e) => resetToFirstPage(() => setMinMatchScore(e.target.value))}
+              className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs"
+            >
+              <option value="">Any AI Match Score</option>
+              <option value="70">Match 70%+</option>
+              <option value="50">Match 50%+</option>
+              <option value="30">Match 30%+</option>
+            </select>
+            <label className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700">
+              <input
+                type="checkbox"
+                checked={hasCompensationOnly}
+                onChange={(e) =>
+                  resetToFirstPage(() => setHasCompensationOnly(e.target.checked))
+                }
+              />
+              Has Compensation
+            </label>
+            <label className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs text-slate-700">
+              <input
+                type="checkbox"
+                checked={savedOnly}
+                onChange={(e) =>
+                  resetToFirstPage(() => setSavedOnly(e.target.checked))
+                }
+              />
+              Saved Only ★
+            </label>
+            <button
+              type="button"
+              onClick={handleClearFilters}
+              className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+            >
+              Reset All
+            </button>
+          </div>
+        )}
       </section>
 
-      {/* Opportunity List */}
+      {/* Pagination Status Header */}
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+        <p data-testid="pagination-range">
+          {totalJobs === 0
+            ? "Showing 0 of 0 opportunities"
+            : `Showing ${startIndex}–${endIndex} of ${totalJobs} opportunities`}
+        </p>
+        <p data-testid="pagination-page-indicator" className="font-medium text-slate-700">
+          Page {page} of {totalPages}
+        </p>
+      </div>
+
+      {/* Job Cards (Strict 5-Per-Page) */}
       {loading ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
+        <div className="rounded-xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
           Loading opportunities...
         </div>
-      ) : displayedJobs.length === 0 ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
-          No opportunities matched your filters. Try adjusting filters, running discovery, or running matching.
+      ) : jobs.length === 0 ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-10 text-center">
+          <p className="text-sm font-medium text-slate-700">
+            No opportunities match your current search or filters.
+          </p>
+          <button
+            type="button"
+            onClick={handleClearFilters}
+            className="mt-3 rounded-lg border border-slate-300 px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+          >
+            Clear Filters
+          </button>
         </div>
       ) : (
-        <div className="space-y-3">
-          {displayedJobs.map((job) => {
+        <div className="space-y-3" data-testid="job-cards-list">
+          {jobs.map((job) => {
             const match = matchesByJobId[job.id];
-            const isClosedOrExpired =
-              !job.is_active || job.application_availability === "closed_verified";
+            const displayScore = match?.overall_score ?? job.match_score;
+            const displayCategory = match?.match_category ?? job.match_category;
             const isInaccessible =
-              job.country_eligibility_status === "excluded" || isClosedOrExpired;
-            const isVerifiedActionable =
-              job.country_eligibility_status === "explicitly_eligible" &&
-              job.is_active &&
-              job.application_availability === "open_verified";
+              job.country_eligibility_status === "excluded" ||
+              job.application_availability === "closed_verified" ||
+              !job.is_active;
+
             return (
               <article
                 key={job.id}
-                className={`rounded-xl border p-5 shadow-xs transition ${
-                  isInaccessible
-                    ? "border-slate-200 bg-slate-50/70"
-                    : "border-slate-200 bg-white hover:border-slate-300"
-                }`}
+                data-testid="job-card"
+                className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm transition hover:border-slate-300"
               >
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="text-base font-semibold text-slate-900">{job.title}</h3>
-                      {match ? (
-                        <span
-                          className={`rounded-md border px-2.5 py-0.5 text-xs font-bold ${
-                            MATCH_BADGE[match.match_category] || "bg-slate-100 text-slate-700"
-                          }`}
-                        >
-                          Match {match.overall_score.toFixed(1)} •{" "}
-                          {MATCH_LABELS[match.match_category] || match.match_category}
-                        </span>
-                      ) : (
-                        <span className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs text-slate-500">
-                          Not matched yet
+                <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+                  <div className="min-w-0 flex-1 space-y-2">
+                    {/* Top Row: Company + Source + Title */}
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600">
+                      <span className="font-semibold text-slate-900">{job.company_name}</span>
+                      <span>•</span>
+                      <span className="rounded bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
+                        {job.source_platform || job.source}
+                      </span>
+                      {job.work_mode && job.work_mode !== "unknown" && (
+                        <span className="rounded bg-indigo-50 px-2 py-0.5 font-medium text-indigo-700">
+                          {job.work_mode}
                         </span>
                       )}
-                      {match && (
-                        <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700">
-                          {match.analysis_mode} • conf: {match.confidence}
+                      {job.employment_type && job.employment_type !== "unknown" && (
+                        <span className="rounded bg-slate-100 px-2 py-0.5 text-slate-700">
+                          {job.employment_type.replace("_", " ")}
                         </span>
                       )}
-                      <span className="rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-700">
-                        {job.source}
-                      </span>
-                      <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700">
-                        {CATEGORY_LABELS[job.category] || job.category}
-                      </span>
-                      <span
-                        className={`rounded-md border px-2 py-0.5 text-xs font-medium ${
-                          FRESHNESS_BADGE[job.freshness_status] || "bg-slate-100 text-slate-700"
-                        }`}
-                      >
-                        Feed: {job.freshness_status}
-                      </span>
-                      <span className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-medium text-slate-700">
-                        {AVAILABILITY_LABELS[job.application_availability] ||
-                          job.application_availability}
-                      </span>
-                      {job.possible_duplicate_of_id && (
-                        <span className="rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800">
-                          Near-dup ({job.duplicate_reason},{" "}
-                          {Math.round((job.duplicate_similarity || 0) * 100)}%)
+                      {job.compensation_text && (
+                        <span className="rounded bg-emerald-50 px-2 py-0.5 font-medium text-emerald-800">
+                          {job.compensation_text}
                         </span>
                       )}
                     </div>
-                    <p className="mt-1 text-sm text-slate-600">
-                      <span className="font-medium text-slate-800">{job.company_name}</span>
-                      {job.location_raw ? ` • ${job.location_raw}` : ""}
-                    </p>
+
+                    <h2 className="text-base font-bold text-slate-900">{job.title}</h2>
+
+                    {/* Essential Metadata Badges */}
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="text-slate-600">
+                        {job.location_raw || "Location unspecified"}
+                      </span>
+                      <span>•</span>
+                      <span
+                        className={`rounded-md border px-2 py-0.5 font-medium ${
+                          ELIGIBILITY_BADGE[job.country_eligibility_status] ||
+                          "bg-slate-100 text-slate-700"
+                        }`}
+                      >
+                        {ELIGIBILITY_LABELS[job.country_eligibility_status] ||
+                          job.country_eligibility_status}
+                      </span>
+                      <span className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-slate-700">
+                        {AVAILABILITY_LABELS[job.application_availability] ||
+                          job.application_availability}
+                      </span>
+                      <span
+                        className={`rounded-md border px-2 py-0.5 font-medium ${
+                          FRESHNESS_BADGE[job.freshness_status] ||
+                          "bg-slate-100 text-slate-700"
+                        }`}
+                      >
+                        {job.posted_at
+                          ? `Published ${new Date(job.posted_at).toLocaleDateString()}`
+                          : "Date unverified"}{" "}
+                        ({job.freshness_status})
+                      </span>
+                      {displayScore !== undefined && displayScore !== null && (
+                        <span
+                          className={`rounded-md border px-2 py-0.5 font-semibold ${
+                            MATCH_BADGE[displayCategory || ""] ||
+                            "bg-slate-100 text-slate-800"
+                          }`}
+                        >
+                          AI Match {displayScore.toFixed(1)}% •{" "}
+                          {MATCH_LABELS[displayCategory || ""] || displayCategory}
+                        </span>
+                      )}
+                    </div>
                   </div>
 
+                  {/* Card Actions */}
                   <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleBookmark(job)}
+                      aria-label={job.is_saved ? "Remove bookmark" : "Bookmark opportunity"}
+                      className={`rounded-lg border px-2.5 py-1.5 text-xs font-medium ${
+                        job.is_saved
+                          ? "border-amber-300 bg-amber-50 text-amber-900"
+                          : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      {job.is_saved ? "Saved ★" : "Save"}
+                    </button>
                     {match ? (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => void handleOpenMatchDetail(match)}
-                          className="rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-indigo-700"
-                        >
-                          Analysis & Gap
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleReviewMatch(
-                              job.id,
-                              match.review_status === "interesting"
-                                ? "unreviewed"
-                                : "interesting"
-                            )
-                          }
-                          className={`rounded-md border px-2.5 py-1 text-xs font-medium ${
-                            match.review_status === "interesting"
-                              ? "border-emerald-300 bg-emerald-100 text-emerald-900"
-                              : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                          }`}
-                        >
-                          {match.review_status === "interesting" ? "Interesting ✓" : "Interesting"}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleReviewMatch(
-                              job.id,
-                              match.review_status === "dismissed" ? "unreviewed" : "dismissed"
-                            )
-                          }
-                          className={`rounded-md border px-2.5 py-1 text-xs font-medium ${
-                            match.review_status === "dismissed"
-                              ? "border-rose-300 bg-rose-100 text-rose-900"
-                              : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
-                          }`}
-                        >
-                          {match.review_status === "dismissed" ? "Dismissed" : "Dismiss"}
-                        </button>
-                      </>
-                    ) : null}
-                    <button
-                      type="button"
-                      disabled={refreshingMatchId === job.id}
-                      onClick={() => void handleRefreshSingleMatch(job.id)}
-                      className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                    >
-                      {refreshingMatchId === job.id
-                        ? "Scoring..."
-                        : match
-                        ? "Refresh Match"
-                        : "Score Match"}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={checkingId === job.id}
-                      onClick={() => void handleCheckLiveness(job.id)}
-                      className="rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-                    >
-                      {checkingId === job.id ? "Checking..." : "Check Liveness"}
-                    </button>
-                    {isInaccessible ? (
-                      <span
-                        aria-disabled="true"
-                        title={
-                          isClosedOrExpired
-                            ? "Closed or expired listings cannot be prepared."
-                            : "Listings that exclude Nigeria cannot be prepared."
-                        }
-                        className="cursor-not-allowed rounded-md border border-slate-200 bg-slate-100 px-3 py-1 text-xs font-medium text-slate-400"
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenMatchDetail(match)}
+                        className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-medium text-indigo-800 hover:bg-indigo-100"
                       >
-                        Prepare Application
-                      </span>
+                        Match Gap
+                      </button>
                     ) : (
-                      <Link
-                        href={`/applications?jobId=${job.id}`}
-                        className="rounded-md border border-indigo-300 bg-indigo-50 px-3 py-1 text-xs font-medium text-indigo-800 hover:bg-indigo-100"
+                      <button
+                        type="button"
+                        disabled={refreshingMatchId === job.id}
+                        onClick={() => void handleRefreshSingleMatch(job.id)}
+                        className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
                       >
-                        Prepare Application
-                      </Link>
+                        {refreshingMatchId === job.id ? "Scoring..." : "Score Match"}
+                      </button>
                     )}
-                    <a
-                      href={job.listing_url}
-                      target="_blank"
-                      rel="noreferrer"
+                    <button
+                      type="button"
+                      onClick={() => setDetailJob(job)}
+                      className="rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
+                    >
+                      View Details
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isInaccessible || preparingJobId === job.id}
+                      title={
+                        isInaccessible
+                          ? "Unavailable: excludes Nigeria or verified closed"
+                          : "Prepare tailored CV, cover letter & application tracker"
+                      }
+                      onClick={() => void handlePrepareApplication(job.id)}
                       className={
                         isInaccessible
-                          ? "rounded-md border border-slate-300 bg-slate-100 px-3 py-1 text-xs font-medium text-slate-600 hover:bg-slate-200"
-                          : "rounded-md bg-slate-900 px-3 py-1 text-xs font-medium text-white hover:bg-slate-800"
+                          ? "cursor-not-allowed rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1.5 text-xs font-medium text-slate-400"
+                          : "rounded-lg bg-indigo-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
                       }
                     >
-                      {isInaccessible ? "View Reference Listing" : "Open Listing"}
-                    </a>
+                      {preparingJobId === job.id ? "Preparing..." : "Prepare Application"}
+                    </button>
                   </div>
                 </div>
-
-                {/* Explicit Actionability Banner */}
-                <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
-                  {isInaccessible ? (
-                    <span className="rounded bg-rose-100 px-2 py-0.5 font-semibold text-rose-800">
-                      {isClosedOrExpired
-                        ? "Not Actionable: Application Closed / Expired"
-                        : "Not Actionable: Excludes Nigeria"}
-                    </span>
-                  ) : isVerifiedActionable ? (
-                    <span className="rounded bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-800">
-                      Actionable: Nigeria Eligible &amp; App Verified Open
-                    </span>
-                  ) : (
-                    <span className="rounded bg-amber-50 px-2 py-0.5 font-medium text-amber-800 border border-amber-200">
-                      Pending Verification: Confirm eligibility and open application page before applying
-                    </span>
-                  )}
-                </div>
-
-                {/* Match Summary Preview */}
-                {match && (
-                  <div className="mt-3 rounded-lg border border-indigo-100 bg-indigo-50/40 px-3 py-2 text-xs text-slate-700">
-                    <p>{match.explanation}</p>
-                    {(match.strengths.length > 0 || match.missing_required_skills.length > 0) && (
-                      <div className="mt-1.5 flex flex-wrap gap-3">
-                        {match.strengths.length > 0 && (
-                          <span className="text-emerald-800">
-                            <strong>Strengths:</strong> {match.strengths.slice(0, 3).join("; ")}
-                          </span>
-                        )}
-                        {match.missing_required_skills.length > 0 && (
-                          <span className="text-rose-800">
-                            <strong>Missing required:</strong>{" "}
-                            {match.missing_required_skills.slice(0, 4).join(", ")}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Separated Eligibility & Work Auth Detail */}
-                <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
-                  <span
-                    className={`rounded-md border px-2 py-0.5 font-medium ${
-                      ELIGIBILITY_BADGE[job.country_eligibility_status] ||
-                      "bg-slate-100 text-slate-700"
-                    }`}
-                  >
-                    {ELIGIBILITY_LABELS[job.country_eligibility_status] ||
-                      job.country_eligibility_status}
-                  </span>
-                  <span className="rounded-md bg-slate-100 px-2 py-0.5 text-slate-700">
-                    Source Claim: {job.source_claimed_eligibility}
-                  </span>
-                  <span className="rounded-md bg-slate-100 px-2 py-0.5 text-slate-700">
-                    Work Auth: {job.work_authorization_status}
-                  </span>
-                </div>
-                {job.eligibility_evidence && (
-                  <p className="mt-1.5 text-xs text-slate-500">{job.eligibility_evidence}</p>
-                )}
-
-                {/* Normalized Skills */}
-                {job.normalized_skills.length > 0 && (
-                  <div className="mt-3 flex flex-wrap gap-1.5">
-                    {job.normalized_skills.map((sk) => (
-                      <button
-                        key={sk}
-                        type="button"
-                        onClick={() => setSkill(sk)}
-                        className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-xs text-slate-700 hover:bg-slate-100"
-                      >
-                        {sk}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {/* Source Attribution */}
-                {job.attribution_required && job.attribution_text && (
-                  <p className="mt-3 border-t border-slate-100 pt-2 text-xs text-slate-500">
-                    Attribution: {job.attribution_text}
-                  </p>
-                )}
               </article>
             );
           })}
         </div>
       )}
 
-      <MatchDetailModal
-        match={selectedMatch}
-        skillsGaps={selectedSkillsGaps}
-        onClose={() => {
-          setSelectedMatch(null);
-          setSelectedSkillsGaps([]);
-        }}
+      {/* Bottom Pagination Controls */}
+      <nav
+        aria-label="Job results pagination"
+        className="mt-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-3 shadow-sm"
+      >
+        <p className="text-xs text-slate-600">
+          {totalJobs === 0
+            ? "Showing 0 of 0 opportunities"
+            : `Showing ${startIndex}–${endIndex} of ${totalJobs} opportunities`}{" "}
+          • <span className="font-semibold text-slate-800">Page {page} of {totalPages}</span>
+        </p>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={loading || page <= 1}
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
+            className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            Previous
+          </button>
+          <button
+            type="button"
+            disabled={loading || totalJobs === 0 || page >= totalPages}
+            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+            className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            Next
+          </button>
+        </div>
+      </nav>
+
+      {/* Opportunity Detail Modal */}
+      <OpportunityDetailModal
+        job={detailJob}
+        onClose={() => setDetailJob(null)}
+        onToggleBookmark={(j) => void handleToggleBookmark(j)}
+        onCheckLiveness={(id) => void handleCheckLiveness(id)}
+        checkingLiveness={detailJob ? checkingId === detailJob.id : false}
       />
+
+      {/* Match Detail Modal */}
+      {selectedMatch && (
+        <MatchDetailModal
+          match={selectedMatch}
+          skillsGaps={selectedSkillsGaps}
+          onClose={() => setSelectedMatch(null)}
+        />
+      )}
+
+      {/* User-Authorized Social / External Post Ingestion Modal */}
+      {showIngestModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Ingest social or external opportunity"
+        >
+          <div className="w-full max-w-xl rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <h2 className="text-base font-bold text-slate-900">
+                Ingest Authorized Social / Recruitment Post
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowIngestModal(false)}
+                className="text-xs font-medium text-slate-500 hover:text-slate-800"
+              >
+                Close
+              </button>
+            </div>
+            <form onSubmit={handleIngestSubmit} className="mt-4 space-y-3 text-xs">
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="font-medium text-slate-700">Platform</label>
+                  <select
+                    value={ingestPlatform}
+                    onChange={(e) => setIngestPlatform(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
+                  >
+                    <option value="linkedin_manual">LinkedIn (User-Authorized)</option>
+                    <option value="x">X (Twitter)</option>
+                    <option value="reddit">Reddit</option>
+                    <option value="facebook">Facebook Public Page</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="font-medium text-slate-700">Title Hint</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. AI Output Evaluator"
+                    value={ingestTitle}
+                    onChange={(e) => setIngestTitle(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="font-medium text-slate-700">Company / Org</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Acme AI"
+                    value={ingestCompany}
+                    onChange={(e) => setIngestCompany(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
+                  />
+                </div>
+                <div>
+                  <label className="font-medium text-slate-700">Post Author</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. @recruiter"
+                    value={ingestAuthor}
+                    onChange={(e) => setIngestAuthor(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="font-medium text-slate-700">Original Post URL *</label>
+                <input
+                  type="url"
+                  required
+                  placeholder="https://www.linkedin.com/posts/..."
+                  value={ingestPostUrl}
+                  onChange={(e) => setIngestPostUrl(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="font-medium text-slate-700">Direct Application URL (if distinct)</label>
+                <input
+                  type="url"
+                  placeholder="https://jobs.example.com/apply"
+                  value={ingestApplyUrl}
+                  onChange={(e) => setIngestApplyUrl(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
+                />
+              </div>
+              <div>
+                <label className="font-medium text-slate-700">Post Text *</label>
+                <textarea
+                  required
+                  rows={5}
+                  placeholder="Paste the recruitment announcement text here..."
+                  value={ingestText}
+                  onChange={(e) => setIngestText(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setShowIngestModal(false)}
+                  className="rounded-lg border border-slate-300 px-4 py-2 font-medium text-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={ingesting}
+                  className="rounded-lg bg-slate-900 px-4 py-2 font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+                >
+                  {ingesting ? "Extracting..." : "Extract & Save"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

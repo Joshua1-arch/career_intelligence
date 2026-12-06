@@ -9,19 +9,26 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.core.config import load_sources_config
+import math
+
+from app.core.config import get_settings, load_sources_config
 from app.integrations.base import JobSourceAdapter
 from app.models.job import utcnow
 from app.repositories.job_repo import JobRepository
 from app.schemas.job import (
     DiscoveryRunOut,
     DiscoveryRunRequest,
+    JobBookmarkUpdate,
     JobOpportunityOut,
     JobStatsOut,
+    OpportunityIngestRequest,
+    PaginatedJobsOut,
     SearchQuery,
     SourceBoardCreate,
     SourceBoardOut,
     SourceBoardUpdate,
+    SourceConfigOut,
+    SourceConfigUpdate,
 )
 from app.services.discovery_service import DiscoveryService
 from app.services.freshness import check_url_liveness
@@ -115,6 +122,121 @@ def run_discovery(
     return service.run_discovery(sources=payload.sources, query=query)
 
 
+@router.get("/api/v1/sources/configs", response_model=list[SourceConfigOut])
+def list_source_configs(db: Session = Depends(get_db)) -> list[SourceConfigOut]:
+    """List all configured sources with category, credentials status, and telemetry."""
+    repo = JobRepository(db)
+    settings = get_settings()
+    repo.seed_source_configs_from_yaml(load_sources_config(), settings=settings)
+    rows = repo.list_source_configs()
+    out: list[SourceConfigOut] = []
+    for row in rows:
+        item = SourceConfigOut.model_validate(row)
+        item.credentials_configured = JobRepository._credentials_configured(
+            row.credentials_env_vars or [], settings
+        )
+        out.append(item)
+    return out
+
+
+@router.patch("/api/v1/sources/configs/{source_name}", response_model=SourceConfigOut)
+def update_source_config(
+    source_name: str,
+    payload: SourceConfigUpdate,
+    db: Session = Depends(get_db),
+) -> SourceConfigOut:
+    """Enable or disable a configured source without code changes."""
+    repo = JobRepository(db)
+    settings = get_settings()
+    repo.seed_source_configs_from_yaml(load_sources_config(), settings=settings)
+    row = repo.update_source_config(
+        source_name, enabled=payload.enabled, settings=settings
+    )
+    if row is None:
+        raise HTTPException(status_code=404, detail="Source configuration not found")
+    item = SourceConfigOut.model_validate(row)
+    item.credentials_configured = JobRepository._credentials_configured(
+        row.credentials_env_vars or [], settings
+    )
+    return item
+
+
+@router.post("/api/v1/discovery/ingest", response_model=JobOpportunityOut)
+def ingest_opportunity(
+    payload: OpportunityIngestRequest,
+    db: Session = Depends(get_db),
+) -> JobOpportunityOut:
+    """User-authorized ingestion of a social or manual recruitment announcement."""
+    service = DiscoveryService(db)
+    try:
+        return service.ingest_unstructured_post(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/api/v1/jobs/search", response_model=PaginatedJobsOut)
+def search_jobs_paginated(
+    q: str | None = Query(default=None),
+    category: str | None = Query(default=None),
+    employment_type: str | None = Query(default=None),
+    company: str | None = Query(default=None),
+    source: str | None = Query(default=None),
+    location: str | None = Query(default=None),
+    work_mode: str | None = Query(default=None),
+    country_eligibility_status: str | None = Query(default=None),
+    application_availability: str | None = Query(default=None),
+    has_compensation: bool | None = Query(default=None),
+    experience_level: str | None = Query(default=None),
+    posted_within_days: int | None = Query(default=None, ge=1, le=365),
+    freshness_status: str | None = Query(default=None),
+    min_match_score: float | None = Query(default=None, ge=0, le=100),
+    saved_only: bool | None = Query(default=None),
+    sort_by: str = Query(
+        default="recently_discovered",
+        pattern="^(best_match|recently_published|recently_discovered|company_name|compensation)$",
+    ),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=5, ge=1, le=5),
+    db: Session = Depends(get_db),
+) -> PaginatedJobsOut:
+    """Server-side paginated, filtered, and deterministically sorted job search."""
+    repo = JobRepository(db)
+    rows, total = repo.search_opportunities_paginated(
+        q=q,
+        category=category,
+        employment_type=employment_type,
+        company=company,
+        source=source,
+        location=location,
+        work_mode=work_mode,
+        country_eligibility_status=country_eligibility_status,
+        application_availability=application_availability,
+        has_compensation=has_compensation,
+        experience_level=experience_level,
+        posted_within_days=posted_within_days,
+        freshness_status=freshness_status,
+        min_match_score=min_match_score,
+        saved_only=saved_only,
+        sort_by=sort_by,
+        page=page,
+        page_size=page_size,
+    )
+    items: list[JobOpportunityOut] = []
+    for job_row, score, match_cat in rows:
+        out = JobOpportunityOut.model_validate(job_row)
+        out.match_score = score
+        out.match_category = match_cat
+        items.append(out)
+    total_pages = max(1, math.ceil(total / page_size)) if total > 0 else 1
+    return PaginatedJobsOut(
+        items=items,
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=total_pages,
+    )
+
+
 @router.get("/api/v1/jobs/stats", response_model=JobStatsOut)
 def get_job_stats(db: Session = Depends(get_db)) -> JobStatsOut:
     """Return aggregate counts across stored job opportunities."""
@@ -178,4 +300,18 @@ def check_job_liveness(job_id: str, db: Session = Depends(get_db)) -> JobOpportu
     row.expiration_reason = reason
     row.liveness_checked_at = utcnow()
     db.flush()
+    return JobOpportunityOut.model_validate(row)
+
+
+@router.patch("/api/v1/jobs/{job_id}/bookmark", response_model=JobOpportunityOut)
+def bookmark_job(
+    job_id: str,
+    payload: JobBookmarkUpdate,
+    db: Session = Depends(get_db),
+) -> JobOpportunityOut:
+    """Save or unsave a job opportunity."""
+    repo = JobRepository(db)
+    row = repo.toggle_bookmark(job_id, payload.is_saved)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Job opportunity not found")
     return JobOpportunityOut.model_validate(row)

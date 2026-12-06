@@ -34,6 +34,14 @@ class Settings(BaseSettings):
     openai_max_retries: int = 3
     interview_brief_daily_limit: int = 100
 
+    # Optional external discovery source credentials (Phase 5 — never required)
+    reddit_client_id: str | None = None
+    reddit_client_secret: str | None = None
+    reddit_user_agent: str = "CareerIntelligence/0.4 (job-discovery)"
+    x_bearer_token: str | None = None
+    linkedin_access_token: str | None = None
+    meta_access_token: str | None = None
+
     model_config = SettingsConfigDict(
         env_file=(str(_BACKEND_DIR.parent / ".env"), ".env"),
         env_file_encoding="utf-8",

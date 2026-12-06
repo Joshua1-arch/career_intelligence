@@ -102,22 +102,48 @@ class MultiBoardATSAdapter:
             return []
 
         postings: list[RawJobPosting] = []
+        per_board_cap: int | None = None
+        if query.limit_per_source and len(self._boards) > 1:
+            per_board_cap = max(1, query.limit_per_source // len(self._boards))
+
+        board_buckets: list[list[RawJobPosting]] = []
         consecutive_failures = 0
 
         for token, company_name in self._boards:
             try:
                 board_postings = self._fetch_board(token, company_name, query)
-                postings.extend(board_postings)
+                board_buckets.append(board_postings)
                 consecutive_failures = 0
-                if query.limit_per_source and len(postings) >= query.limit_per_source:
-                    return postings[: query.limit_per_source]
             except SourceFetchError as exc:
                 consecutive_failures += 1
                 self.last_errors.append(str(exc))
                 if consecutive_failures >= self._circuit_breaker_threshold:
                     break
 
-        return postings
+        if not query.limit_per_source:
+            for bucket in board_buckets:
+                postings.extend(bucket)
+            return postings
+
+        # Round-robin across boards so early high-volume boards do not starve later boards.
+        if per_board_cap is not None:
+            idx = 0
+            while len(postings) < query.limit_per_source:
+                added_in_round = False
+                for bucket in board_buckets:
+                    if idx < len(bucket):
+                        postings.append(bucket[idx])
+                        added_in_round = True
+                        if len(postings) >= query.limit_per_source:
+                            break
+                if not added_in_round:
+                    break
+                idx += 1
+            return postings
+
+        for bucket in board_buckets:
+            postings.extend(bucket)
+        return postings[: query.limit_per_source]
 
     def _fetch_board(
         self, token: str, company_name: str, query: SearchQuery

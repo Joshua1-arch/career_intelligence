@@ -2,7 +2,9 @@ import type {
   DiscoveryRunSummary,
   JobOpportunity,
   JobStats,
+  PaginatedJobsResponse,
   SourceBoard,
+  SourceConfig,
 } from "@/types/job";
 import type {
   MatchResult,
@@ -124,6 +126,84 @@ export async function toggleSourceBoard(
 export async function checkJobLiveness(jobId: string): Promise<JobOpportunity> {
   return apiFetch<JobOpportunity>(`/api/v1/jobs/${jobId}/check-liveness`, {
     method: "POST",
+  });
+}
+
+export interface JobSearchParams {
+  q?: string;
+  category?: string;
+  employment_type?: string;
+  company?: string;
+  source?: string;
+  location?: string;
+  work_mode?: string;
+  country_eligibility_status?: string;
+  application_availability?: string;
+  has_compensation?: boolean;
+  experience_level?: string;
+  posted_within_days?: number;
+  freshness_status?: string;
+  min_match_score?: number;
+  saved_only?: boolean;
+  sort_by?:
+    | "best_match"
+    | "recently_published"
+    | "recently_discovered"
+    | "company_name"
+    | "compensation";
+  page?: number;
+  page_size?: number;
+}
+
+export async function searchJobsPaginated(
+  filters: JobSearchParams = {}
+): Promise<PaginatedJobsResponse> {
+  const params = new URLSearchParams();
+  Object.entries(filters).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && String(v).trim() !== "") {
+      params.set(k, String(v));
+    }
+  });
+  const qs = params.toString();
+  return apiFetch<PaginatedJobsResponse>(`/api/v1/jobs/search${qs ? `?${qs}` : ""}`);
+}
+
+export async function toggleJobBookmark(
+  jobId: string,
+  isSaved: boolean
+): Promise<JobOpportunity> {
+  return apiFetch<JobOpportunity>(`/api/v1/jobs/${jobId}/bookmark`, {
+    method: "PATCH",
+    body: JSON.stringify({ is_saved: isSaved }),
+  });
+}
+
+export async function fetchSourceConfigs(): Promise<SourceConfig[]> {
+  return apiFetch<SourceConfig[]>("/api/v1/sources/configs");
+}
+
+export async function toggleSourceConfig(
+  sourceName: string,
+  enabled: boolean
+): Promise<SourceConfig> {
+  return apiFetch<SourceConfig>(`/api/v1/sources/configs/${sourceName}`, {
+    method: "PATCH",
+    body: JSON.stringify({ enabled }),
+  });
+}
+
+export async function ingestOpportunity(payload: {
+  source_platform: string;
+  raw_text: string;
+  post_url: string;
+  application_url?: string | null;
+  source_author?: string | null;
+  company_name?: string | null;
+  title_hint?: string | null;
+}): Promise<JobOpportunity> {
+  return apiFetch<JobOpportunity>("/api/v1/discovery/ingest", {
+    method: "POST",
+    body: JSON.stringify(payload),
   });
 }
 

@@ -180,3 +180,49 @@ class JobOpportunityModel(UUIDPKMixin, TimestampMixin, Base):
     discovery_run_id: Mapped[str | None] = mapped_column(
         String(36), ForeignKey("discovery_runs.id"), nullable=True
     )
+
+    # Phase 5: Unified extraction, quality, compensation, and bookmarking
+    employment_type: Mapped[str] = mapped_column(String(64), default="unknown", index=True)
+    work_mode: Mapped[str] = mapped_column(String(32), default="unknown", index=True)
+    compensation_text: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    compensation_min: Mapped[float | None] = mapped_column(Float, nullable=True)
+    compensation_max: Mapped[float | None] = mapped_column(Float, nullable=True)
+    compensation_currency: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    experience_level: Mapped[str] = mapped_column(
+        String(64), default="unspecified", index=True
+    )
+    education_requirements: Mapped[str | None] = mapped_column(Text, nullable=True)
+    responsibilities: Mapped[list[str]] = mapped_column(JSON, default=list)
+    application_deadline: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    source_platform: Mapped[str] = mapped_column(String(64), default="", index=True)
+    source_author: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    is_direct_employer: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    is_incomplete: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    scam_risk_flags: Mapped[list[str]] = mapped_column(JSON, default=list)
+    source_reliability: Mapped[str] = mapped_column(String(32), default="standard")
+    is_saved: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+
+
+class SourceConfigModel(UUIDPKMixin, TimestampMixin, Base):
+    """Per-source health, credentials status, and discovery telemetry."""
+
+    __tablename__ = "source_configs"
+    __table_args__ = (UniqueConstraint("source_name", name="uq_source_configs_name"),)
+
+    source_name: Mapped[str] = mapped_column(String(64), index=True)
+    category: Mapped[str] = mapped_column(String(64), default="job_board")
+    source_type: Mapped[str] = mapped_column(String(64), default="json_api")
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    requires_credentials: Mapped[bool] = mapped_column(Boolean, default=False)
+    credentials_env_vars: Mapped[list[str]] = mapped_column(JSON, default=list)
+    api_status: Mapped[str] = mapped_column(String(32), default="ready")
+    reliability: Mapped[str] = mapped_column(String(32), default="standard")
+    last_synced_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    opportunities_discovered: Mapped[int] = mapped_column(Integer, default=0)
+    valid_opportunities_extracted: Mapped[int] = mapped_column(Integer, default=0)
+    duplicates_detected: Mapped[int] = mapped_column(Integer, default=0)

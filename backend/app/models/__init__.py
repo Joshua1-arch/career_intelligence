@@ -11,6 +11,7 @@ from app.models.job import (
     DiscoveryRunModel,
     JobOpportunityModel,
     SourceBoardModel,
+    SourceConfigModel,
 )
 from app.models.matching import (
     JobRequirementExtractionModel,

@@ -1,9 +1,14 @@
-# Configurable Job Source Registry (Phase 2)
+# Configurable Job Source Registry (Phase 2 + Phase 5 Expansion)
 # Greenhouse, Ashby, and Lever boards can also be managed dynamically via /api/v1/sources/boards.
+# All sources can be enabled/disabled via PATCH /api/v1/sources/{source_name} without code changes.
 
 sources:
   remotive:
     enabled: true
+    category: "job_board"
+    source_type: "json_api"
+    reliability: "high"
+    requires_credentials: false
     feed_url: "https://remotive.com/api/remote-jobs"
     attribution_required: true
     attribution_text: "Job listing sourced via Remotive (remotive.com). Listings are delayed 24h; link back to original listing."
@@ -11,13 +16,76 @@ sources:
 
   remoteok:
     enabled: true
+    category: "job_board"
+    source_type: "json_api"
+    reliability: "high"
+    requires_credentials: false
     feed_url: "https://remoteok.com/api"
     attribution_required: true
     attribution_text: "Job listing sourced via RemoteOK (remoteok.com). Link back to original listing."
     notes: "Skip index-0 legal metadata entry; preserve direct listing URL."
 
+  myjobmag:
+    enabled: true
+    category: "african_job_board"
+    source_type: "html_public"
+    reliability: "high"
+    requires_credentials: false
+    feed_url: "https://www.myjobmag.com/jobs"
+    attribution_required: true
+    attribution_text: "Job listing sourced via MyJobMag (myjobmag.com). Link back to original listing."
+    notes: "Respects robots.txt; targets Nigerian and African professional, graduate, medical, and research vacancies."
+
+  arbeitnow:
+    enabled: true
+    category: "job_board"
+    source_type: "json_api"
+    reliability: "high"
+    requires_credentials: false
+    feed_url: "https://www.arbeitnow.com/api/job-board-api"
+    attribution_required: true
+    attribution_text: "Job listing sourced via Arbeitnow (arbeitnow.com). Link back to original listing."
+    notes: "Free public JSON API."
+
+  jobicy:
+    enabled: true
+    category: "job_board"
+    source_type: "json_api"
+    reliability: "high"
+    requires_credentials: false
+    feed_url: "https://jobicy.com/api/v2/remote-jobs"
+    attribution_required: true
+    attribution_text: "Job listing sourced via Jobicy (jobicy.com). Link back to original listing."
+    notes: "Free public remote jobs JSON API."
+
+  himalayas:
+    enabled: true
+    category: "job_board"
+    source_type: "json_api"
+    reliability: "high"
+    requires_credentials: false
+    feed_url: "https://himalayas.app/jobs/api"
+    attribution_required: true
+    attribution_text: "Job listing sourced via Himalayas (himalayas.app). Link back to original listing."
+    notes: "Free public remote jobs JSON API with location restrictions and compensation fields."
+
+  weworkremotely:
+    enabled: true
+    category: "job_board"
+    source_type: "rss_feed"
+    reliability: "high"
+    requires_credentials: false
+    feed_url: "https://weworkremotely.com/remote-jobs.rss"
+    attribution_required: true
+    attribution_text: "Job listing sourced via We Work Remotely (weworkremotely.com). Link back to original listing."
+    notes: "Free public RSS feed."
+
   greenhouse:
     enabled: true
+    category: "ats_provider"
+    source_type: "ats_api"
+    reliability: "high"
+    requires_credentials: false
     api_base_url: "https://boards-api.greenhouse.io/v1/boards"
     attribution_required: false
     attribution_text: "Sourced via public Greenhouse Job Board API."
@@ -37,9 +105,25 @@ sources:
       - token: "wikimedia"
         company_name: "Wikimedia Foundation"
         category_hint: "research_and_data"
+      - token: "anthropic"
+        company_name: "Anthropic"
+        category_hint: "research_and_data"
+      - token: "stabilityai"
+        company_name: "Stability AI"
+        category_hint: "research_and_data"
+      - token: "mozilla"
+        company_name: "Mozilla"
+        category_hint: "software_and_web"
+      - token: "coursera"
+        company_name: "Coursera"
+        category_hint: "research_and_data"
 
   ashby:
     enabled: true
+    category: "ats_provider"
+    source_type: "ats_api"
+    reliability: "high"
+    requires_credentials: false
     api_base_url: "https://api.ashbyhq.com/posting-api/job-board"
     attribution_required: false
     attribution_text: "Sourced via public Ashby Job Board API."
@@ -50,10 +134,71 @@ sources:
       - token: "cohere"
         company_name: "Cohere"
         category_hint: "research_and_data"
+      - token: "openai"
+        company_name: "OpenAI"
+        category_hint: "research_and_data"
+      - token: "perplexity"
+        company_name: "Perplexity AI"
+        category_hint: "research_and_data"
 
   lever:
     enabled: true
+    category: "ats_provider"
+    source_type: "ats_api"
+    reliability: "high"
+    requires_credentials: false
     api_base_url: "https://api.lever.co/v0/postings"
     attribution_required: false
     attribution_text: "Sourced via public Lever Postings API."
-    boards: []
+    boards:
+      - token: "palantir"
+        company_name: "Palantir Technologies"
+        category_hint: "software_and_web"
+
+  reddit:
+    enabled: true
+    category: "social_community"
+    source_type: "oauth2_api"
+    reliability: "community_unverified"
+    requires_credentials: true
+    credentials_env_vars: ["REDDIT_CLIENT_ID", "REDDIT_CLIENT_SECRET"]
+    subreddits: ["forhire", "RemoteJobs", "hiring", "freelance_forhire", "WorkOnline", "datascience"]
+    attribution_required: true
+    attribution_text: "Discovered from public Reddit hiring post via official Reddit OAuth2 API."
+    notes: "Requires free Reddit OAuth2 app credentials (REDDIT_CLIENT_ID, REDDIT_CLIENT_SECRET)."
+
+  x:
+    enabled: true
+    category: "social_community"
+    source_type: "bearer_api"
+    reliability: "community_unverified"
+    requires_credentials: true
+    credentials_env_vars: ["X_BEARER_TOKEN"]
+    search_queries:
+      - "(hiring OR \"we are hiring\" OR \"AI trainer\" OR \"data annotator\" OR \"freelance\") -is:retweet lang:en"
+    attribution_required: true
+    attribution_text: "Discovered from public X post via official X API v2."
+    notes: "Requires X API v2 Basic/Pro Bearer Token (X_BEARER_TOKEN)."
+
+  linkedin:
+    enabled: true
+    category: "social_community"
+    source_type: "partner_api"
+    reliability: "standard"
+    requires_credentials: true
+    credentials_env_vars: ["LINKEDIN_ACCESS_TOKEN"]
+    attribution_required: true
+    attribution_text: "Sourced from LinkedIn via approved Partner API or user-authorized ingestion."
+    notes: "General public job/post search API requires LinkedIn Partner approval; manual user-authorized ingestion is always available via /api/v1/discovery/ingest."
+
+  facebook:
+    enabled: true
+    category: "social_community"
+    source_type: "graph_api"
+    reliability: "community_unverified"
+    requires_credentials: true
+    credentials_env_vars: ["META_ACCESS_TOKEN"]
+    page_ids: []
+    attribution_required: true
+    attribution_text: "Discovered from public Facebook Page announcement via Meta Graph API."
+    notes: "Requires Meta Graph API token (META_ACCESS_TOKEN) with Page Public Content / pages_read_engagement approval. Private groups/profiles are never accessed."
