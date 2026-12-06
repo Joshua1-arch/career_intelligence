@@ -5,11 +5,12 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any, TypeVar
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.models.profile import (
     CareerProfileModel,
+    LearningPlanItemModel,
     ProfileCertificationModel,
     ProfileClaimModel,
     ProfileEducationModel,
@@ -23,6 +24,10 @@ from app.schemas.profile import (
     CertificationUpdate,
     ClaimIn,
     ClaimUpdate,
+    LearningPlanItemIn,
+    LearningPlanItemUpdate,
+    SkillCategory,
+    VerificationStatus,
     EducationIn,
     EducationUpdate,
     ExperienceIn,
@@ -131,7 +136,24 @@ class ProfileRepository:
         )
 
     def add_skill(self, profile_id: str, payload: SkillIn) -> ProfileSkillModel:
+        cleaned_name = payload.name.strip()
+        existing = self._session.execute(
+            select(ProfileSkillModel).where(
+                ProfileSkillModel.profile_id == profile_id,
+                func.lower(ProfileSkillModel.name) == cleaned_name.lower(),
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            if payload.proficiency:
+                existing.proficiency = payload.proficiency
+            if payload.verification_status == VerificationStatus.USER_CONFIRMED:
+                existing.verification_status = VerificationStatus.USER_CONFIRMED.value
+            self._bump_version(profile_id)
+            self._session.flush()
+            return existing
+
         data = payload.model_dump()
+        data["name"] = cleaned_name
         data["category"] = payload.category.value
         data["verification_status"] = payload.verification_status.value
         return self._add_child(ProfileSkillModel, profile_id, data)
@@ -284,3 +306,93 @@ class ProfileRepository:
 
     def delete_claim(self, claim_id: str) -> bool:
         return self._delete_child(ProfileClaimModel, claim_id)
+
+    # ── Learning Plan (never auto-added to CV) ────────────────────────────
+    def list_learning_plan(self, profile_id: str) -> list[LearningPlanItemModel]:
+        stmt = (
+            select(LearningPlanItemModel)
+            .where(LearningPlanItemModel.profile_id == profile_id)
+            .order_by(LearningPlanItemModel.updated_at.desc())
+        )
+        return list(self._session.execute(stmt).scalars().all())
+
+    def add_learning_plan_item(
+        self, profile_id: str, payload: LearningPlanItemIn
+    ) -> LearningPlanItemModel:
+        cleaned = payload.skill_name.strip()
+        key = cleaned.lower()
+        existing = self._session.execute(
+            select(LearningPlanItemModel).where(
+                LearningPlanItemModel.profile_id == profile_id,
+                LearningPlanItemModel.skill_key == key,
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            if payload.context and payload.context not in (existing.context or ""):
+                existing.context = (
+                    f"{existing.context}; {payload.context}".strip("; ")
+                    if existing.context
+                    else payload.context
+                )
+            if payload.target_job_id and not existing.target_job_id:
+                existing.target_job_id = payload.target_job_id
+            self._session.flush()
+            return existing
+
+        item = LearningPlanItemModel(
+            profile_id=profile_id,
+            skill_name=cleaned,
+            skill_key=key,
+            target_job_id=payload.target_job_id,
+            context=payload.context.strip(),
+            status=payload.status.value,
+        )
+        self._session.add(item)
+        self._session.flush()
+        return item
+
+    def update_learning_plan_item(
+        self, item_id: str, payload: LearningPlanItemUpdate
+    ) -> LearningPlanItemModel | None:
+        item = self._session.get(LearningPlanItemModel, item_id)
+        if item is None:
+            return None
+        if payload.status is not None:
+            item.status = payload.status.value
+        if payload.context is not None:
+            item.context = payload.context.strip()
+        self._session.flush()
+        return item
+
+    def promote_learning_plan_item(
+        self,
+        item_id: str,
+        *,
+        proficiency: str | None = None,
+        category: SkillCategory = SkillCategory.TECHNICAL_SKILL,
+    ) -> tuple[LearningPlanItemModel, ProfileSkillModel] | None:
+        item = self._session.get(LearningPlanItemModel, item_id)
+        if item is None:
+            return None
+        skill = self.add_skill(
+            item.profile_id,
+            SkillIn(
+                name=item.skill_name,
+                category=category,
+                proficiency=proficiency,
+                source="learning_plan_acquired",
+                source_section="Skills Learning Plan",
+                verification_status=VerificationStatus.USER_CONFIRMED,
+            ),
+        )
+        item.status = "acquired"
+        self._session.flush()
+        return item, skill
+
+    def delete_learning_plan_item(self, item_id: str) -> bool:
+        item = self._session.get(LearningPlanItemModel, item_id)
+        if item is None:
+            return False
+        self._session.delete(item)
+        self._session.flush()
+        return True

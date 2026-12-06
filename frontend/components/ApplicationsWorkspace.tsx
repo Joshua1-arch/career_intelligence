@@ -16,6 +16,7 @@ import {
   updateTailoredPackage,
 } from "@/lib/api";
 import { ApplicationInsights } from "@/components/ApplicationInsights";
+import { ApplicationPrepPanel } from "@/components/ApplicationPrepPanel";
 import { ApplicationTimeline } from "@/components/ApplicationTimeline";
 import { InterviewWorkspace } from "@/components/InterviewWorkspace";
 import { PrepareWorkspace } from "@/components/PrepareWorkspace";
@@ -873,6 +874,16 @@ export function ApplicationsWorkspace() {
                   </p>
                 )}
               </div>
+
+              {/* Phase 6: Requirements, Learning Plan, Destination, Checklist & Submission */}
+              <ApplicationPrepPanel
+                jobId={selectedPkg.job_id}
+                application={selectedApp || null}
+                onUpdated={async () => {
+                  await loadWorkspace();
+                  setTimelineRefreshKey((value) => value + 1);
+                }}
+              />
 
               {/* Application Progress Tracker */}
               <form

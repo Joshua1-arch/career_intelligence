@@ -105,6 +105,8 @@ export interface ApplicationRecord {
   next_interview_at: string | null;
   latest_recruiter_response_at: string | null;
   notes: string | null;
+  preparation_checklist?: Record<string, boolean>;
+  submission_reference?: string | null;
   job: JobBrief | null;
   created_at: string;
   updated_at: string;

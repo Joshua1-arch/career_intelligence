@@ -15,6 +15,7 @@ from app.schemas.tailoring import (
     ApplicationRecordOut,
     ApplicationRecordUpdate,
     ApprovalDecisionRequest,
+    ConfirmExternalSubmissionRequest,
     DocumentExportOut,
     TailoredPackageGenerateRequest,
     TailoredPackageOut,
@@ -201,6 +202,29 @@ def update_application(
     svc = TailoringService(db)
     try:
         return svc.update_application_record(app_id, payload)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/api/v1/applications/confirm-submission", response_model=ApplicationRecordOut)
+def confirm_external_submission(
+    payload: ConfirmExternalSubmissionRequest,
+    db: Session = Depends(get_db),
+) -> ApplicationRecordOut:
+    svc = TailoringService(db)
+    try:
+        return svc.confirm_external_submission(
+            job_id=payload.job_id,
+            submitted=payload.submitted,
+            submission_reference=payload.submission_reference,
+            notes=payload.notes,
+            submission_channel=payload.submission_channel,
+            external_application_url=payload.external_application_url,
+            eligibility_confirmed=payload.eligibility_confirmed,
+            liveness_confirmed=payload.liveness_confirmed,
+        )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:

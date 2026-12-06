@@ -1,6 +1,7 @@
 import type {
   DiscoveryRunSummary,
   JobOpportunity,
+  JobRequirementsAnalysis,
   JobStats,
   PaginatedJobsResponse,
   SourceBoard,
@@ -14,6 +15,7 @@ import type {
 } from "@/types/matching";
 import type {
   CareerProfile,
+  LearningPlanItem,
   ProfileCertification,
   ProfileClaim,
   ProfileExperience,
@@ -207,6 +209,66 @@ export async function ingestOpportunity(payload: {
   });
 }
 
+export async function fetchJobRequirementsAnalysis(
+  jobId: string
+): Promise<JobRequirementsAnalysis> {
+  return apiFetch<JobRequirementsAnalysis>(
+    `/api/v1/jobs/${jobId}/requirements-analysis`
+  );
+}
+
+export async function fetchLearningPlan(): Promise<LearningPlanItem[]> {
+  return apiFetch<LearningPlanItem[]>("/api/v1/profile/learning-plan");
+}
+
+export async function addLearningPlanItem(payload: {
+  skill_name: string;
+  target_job_id?: string | null;
+  context?: string;
+}): Promise<LearningPlanItem> {
+  return apiFetch<LearningPlanItem>("/api/v1/profile/learning-plan", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateLearningPlanItem(
+  itemId: string,
+  payload: { status?: string; context?: string }
+): Promise<LearningPlanItem> {
+  return apiFetch<LearningPlanItem>(`/api/v1/profile/learning-plan/${itemId}`, {
+    method: "PATCH",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function promoteLearningPlanItem(
+  itemId: string,
+  proficiency?: string
+): Promise<{ learning_item: LearningPlanItem; verified_skill: ProfileSkill }> {
+  const qs = proficiency ? `?proficiency=${encodeURIComponent(proficiency)}` : "";
+  return apiFetch<{ learning_item: LearningPlanItem; verified_skill: ProfileSkill }>(
+    `/api/v1/profile/learning-plan/${itemId}/promote${qs}`,
+    { method: "POST" }
+  );
+}
+
+export async function confirmExternalSubmission(payload: {
+  job_id: string;
+  submitted: boolean;
+  submission_reference?: string | null;
+  notes?: string | null;
+  submission_channel?: string | null;
+  external_application_url?: string | null;
+  eligibility_confirmed?: boolean;
+  liveness_confirmed?: boolean;
+}): Promise<ApplicationRecord> {
+  return apiFetch<ApplicationRecord>("/api/v1/applications/confirm-submission", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
 // ── Phase 3: Master Career Profile & Verification ────────────────────────────
 
 export async function fetchProfile(): Promise<CareerProfile> {
@@ -239,6 +301,7 @@ export async function addProfileSkill(payload: {
   name: string;
   category: string;
   proficiency?: string | null;
+  verification_status?: string;
 }): Promise<ProfileSkill> {
   return apiFetch<ProfileSkill>("/api/v1/profile/skills", {
     method: "POST",
@@ -485,6 +548,8 @@ export async function updateApplication(
     applied_at?: string | null;
     follow_up_date?: string | null;
     notes?: string | null;
+    preparation_checklist?: Record<string, boolean>;
+    submission_reference?: string | null;
   }
 ): Promise<ApplicationRecord> {
   return apiFetch<ApplicationRecord>(`/api/v1/applications/${appId}`, {

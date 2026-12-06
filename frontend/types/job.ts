@@ -81,6 +81,63 @@ export interface SourceConfig {
   duplicates_detected: number;
 }
 
+export interface SkillRequirementItem {
+  skill: string;
+  requirement_type: string;
+  classification: string;
+  profile_evidence: string | null;
+  why_it_matters: string;
+  in_learning_plan: boolean;
+  learning_plan_id: string | null;
+  learning_plan_status: string | null;
+}
+
+export interface OtherRequirementItem {
+  category: string;
+  requirement: string;
+  requirement_type: string;
+  status: string;
+  detail: string;
+}
+
+export interface MatchExplanation {
+  overall_score: number | null;
+  match_category: string | null;
+  suitability_summary: string;
+  satisfied_requirements: string[];
+  missing_or_unverified_requirements: string[];
+  unsatisfied_requirements: string[];
+  location_and_work_auth_compatibility: string;
+  improvement_recommendations: string[];
+}
+
+export interface ApplicationDestination {
+  destination_type: "company_website" | "external_job_board" | "original_listing" | "unavailable" | string;
+  destination_label: string;
+  primary_url: string | null;
+  application_url: string | null;
+  listing_url: string | null;
+  disclaimer: string;
+}
+
+export interface JobRequirementsAnalysis {
+  job_id: string;
+  title: string;
+  company_name: string;
+  skills_i_have: SkillRequirementItem[];
+  missing_or_unverified_skills: SkillRequirementItem[];
+  other_requirements: OtherRequirementItem[];
+  special_document_requirements: string[];
+  match_explanation: MatchExplanation;
+  application_destination: ApplicationDestination;
+  tailored_package_id: string | null;
+  tailored_package_status: string | null;
+  application_record_id: string | null;
+  application_status: string | null;
+  preparation_checklist: Record<string, boolean>;
+  submission_reference: string | null;
+}
+
 export interface JobStats {
   total_jobs: number;
   active_jobs: number;

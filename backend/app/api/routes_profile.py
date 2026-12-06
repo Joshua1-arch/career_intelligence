@@ -24,6 +24,9 @@ from app.schemas.profile import (
     LanguageIn,
     LanguageOut,
     LanguageUpdate,
+    LearningPlanItemIn,
+    LearningPlanItemOut,
+    LearningPlanItemUpdate,
     ProfileCompletenessOut,
     ProfileCreate,
     ProfileUpdate,
@@ -300,4 +303,67 @@ def reject_claim(
 def delete_claim(claim_id: str, db: Session = Depends(get_db)) -> dict[str, bool]:
     if not ProfileService(db).repo.delete_claim(claim_id):
         raise HTTPException(status_code=404, detail="Claim not found")
+    return {"deleted": True}
+
+
+# ── Learning Plan (skills to develop; separate from CV skills) ────────────────
+
+
+@router.get("/learning-plan", response_model=list[LearningPlanItemOut])
+def list_learning_plan(db: Session = Depends(get_db)) -> list[LearningPlanItemOut]:
+    service = ProfileService(db)
+    profile = service.get_or_seed_profile()
+    return [
+        LearningPlanItemOut.model_validate(item)
+        for item in service.repo.list_learning_plan(profile.id)
+    ]
+
+
+@router.post("/learning-plan", response_model=LearningPlanItemOut)
+def add_learning_plan_item(
+    payload: LearningPlanItemIn,
+    db: Session = Depends(get_db),
+) -> LearningPlanItemOut:
+    service = ProfileService(db)
+    profile = service.get_or_seed_profile()
+    item = service.repo.add_learning_plan_item(profile.id, payload)
+    return LearningPlanItemOut.model_validate(item)
+
+
+@router.patch("/learning-plan/{item_id}", response_model=LearningPlanItemOut)
+def update_learning_plan_item(
+    item_id: str,
+    payload: LearningPlanItemUpdate,
+    db: Session = Depends(get_db),
+) -> LearningPlanItemOut:
+    updated = ProfileService(db).repo.update_learning_plan_item(item_id, payload)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Learning plan item not found")
+    return LearningPlanItemOut.model_validate(updated)
+
+
+@router.post("/learning-plan/{item_id}/promote")
+def promote_learning_plan_item(
+    item_id: str,
+    proficiency: str | None = None,
+    db: Session = Depends(get_db),
+) -> dict[str, object]:
+    res = ProfileService(db).repo.promote_learning_plan_item(
+        item_id, proficiency=proficiency
+    )
+    if res is None:
+        raise HTTPException(status_code=404, detail="Learning plan item not found")
+    item, skill = res
+    return {
+        "learning_item": LearningPlanItemOut.model_validate(item),
+        "verified_skill": SkillOut.model_validate(skill),
+    }
+
+
+@router.delete("/learning-plan/{item_id}")
+def delete_learning_plan_item(
+    item_id: str, db: Session = Depends(get_db)
+) -> dict[str, bool]:
+    if not ProfileService(db).repo.delete_learning_plan_item(item_id):
+        raise HTTPException(status_code=404, detail="Learning plan item not found")
     return {"deleted": True}

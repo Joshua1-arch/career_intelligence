@@ -471,6 +471,11 @@ def test_source_management_toggle_and_5_per_page_pagination(tmp_path: Path) -> N
         assert empty["total_pages"] == 1
         assert empty["items"] == []
 
+        # Publication date filter uses posted_at (not discovered_at)
+        recent = c.get("/api/v1/jobs/search?posted_within_days=5&page=1&page_size=5").json()
+        assert recent["total"] == 5
+        assert all(item["id"] in {f"job-{i:02d}" for i in range(5)} for item in recent["items"])
+
         # Bookmark toggle + saved_only filter
         c.patch("/api/v1/jobs/job-00/bookmark", json={"is_saved": True})
         saved = c.get("/api/v1/jobs/search?saved_only=true&page=1&page_size=5").json()

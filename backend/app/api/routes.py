@@ -32,6 +32,10 @@ from app.schemas.job import (
 )
 from app.services.discovery_service import DiscoveryService
 from app.services.freshness import check_url_liveness
+from app.services.requirements_analysis import (
+    JobRequirementsAnalysisOut,
+    build_job_requirements_analysis,
+)
 
 router = APIRouter()
 
@@ -284,6 +288,20 @@ def get_job(job_id: str, db: Session = Depends(get_db)) -> JobOpportunityOut:
     if row is None:
         raise HTTPException(status_code=404, detail="Job opportunity not found")
     return JobOpportunityOut.model_validate(row)
+
+
+@router.get(
+    "/api/v1/jobs/{job_id}/requirements-analysis",
+    response_model=JobRequirementsAnalysisOut,
+)
+def get_job_requirements_analysis(
+    job_id: str, db: Session = Depends(get_db)
+) -> JobRequirementsAnalysisOut:
+    """Compare job requirements against verified profile, learning plan, and destination."""
+    try:
+        return build_job_requirements_analysis(db, job_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.post("/api/v1/jobs/{job_id}/check-liveness", response_model=JobOpportunityOut)

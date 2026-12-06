@@ -719,7 +719,96 @@ class TailoringService:
                 )
         if payload.notes is not None:
             app_rec.notes = payload.notes
+        if payload.preparation_checklist is not None:
+            merged = dict(app_rec.preparation_checklist or {})
+            for k, v in payload.preparation_checklist.items():
+                merged[str(k)] = bool(v)
+            app_rec.preparation_checklist = merged
+        if payload.submission_reference is not None:
+            app_rec.submission_reference = payload.submission_reference.strip() or None
 
+        app_rec.auto_submit_blocked = True
+        self._session.flush()
+        return self._repo.to_application_out(app_rec, job)
+
+    def confirm_external_submission(
+        self,
+        *,
+        job_id: str,
+        submitted: bool = True,
+        submission_reference: str | None = None,
+        notes: str | None = None,
+        submission_channel: str | None = None,
+        external_application_url: str | None = None,
+        eligibility_confirmed: bool | None = None,
+        liveness_confirmed: bool | None = None,
+    ) -> ApplicationRecordOut:
+        """Record user-confirmed external submission (or 'not submitted yet') safely."""
+        job = self._session.get(JobOpportunityModel, job_id)
+        if job is None:
+            raise LookupError(f"Job opportunity {job_id!r} not found")
+
+        app_rec = self._repo.get_application_for_job(job.id)
+        if app_rec is None:
+            self.prepare_application_record(job_id=job.id, notes=notes)
+            app_rec = self._repo.get_application_for_job(job.id)
+            assert app_rec is not None
+
+        if not submitted:
+            # User explicitly chose "Not submitted yet" — keep pre-submit state untouched
+            if notes is not None:
+                app_rec.notes = notes
+            app_rec.auto_submit_blocked = True
+            self._session.flush()
+            return self._repo.to_application_out(app_rec, job)
+
+        if job.country_eligibility_status == "excluded":
+            raise ValueError("Cannot confirm submission for a listing that excludes Nigeria.")
+        if not job.is_active or job.application_availability == "closed_verified":
+            raise ValueError("Cannot confirm submission for a closed or expired listing.")
+        if not app_rec.package_approved:
+            raise ValueError(
+                "Tailored package must be explicitly approved before confirming external submission."
+            )
+
+        if eligibility_confirmed is True:
+            app_rec.eligibility_confirmed = True
+        if liveness_confirmed is True:
+            app_rec.liveness_confirmed = True
+        if not app_rec.eligibility_confirmed:
+            raise ValueError("Country eligibility must be confirmed before confirming submission.")
+        if not app_rec.liveness_confirmed:
+            raise ValueError("Open application page liveness must be confirmed before confirming submission.")
+
+        if external_application_url:
+            app_rec.external_application_url = external_application_url.strip()
+        if submission_channel:
+            app_rec.submission_channel = submission_channel.strip()
+        if submission_reference is not None:
+            app_rec.submission_reference = submission_reference.strip() or None
+        if notes is not None:
+            app_rec.notes = notes
+
+        applied_ts = datetime.now(UTC)
+        app_rec.applied_at = app_rec.applied_at or applied_ts
+        checklist = dict(app_rec.preparation_checklist or {})
+        checklist["submit_externally"] = True
+        checklist["record_status"] = True
+        app_rec.preparation_checklist = checklist
+
+        transition(
+            self._session,
+            app_rec,
+            new_status=ApplicationStatus.APPLIED_MANUALLY,
+            source="user",
+            occurred_at=applied_ts,
+            summary="User confirmed external application submission",
+            notes=notes,
+            details={
+                "submission_reference": app_rec.submission_reference,
+                "external_application_url": app_rec.external_application_url,
+            },
+        )
         app_rec.auto_submit_blocked = True
         self._session.flush()
         return self._repo.to_application_out(app_rec, job)

@@ -1,6 +1,13 @@
 "use client";
 
-import type { JobOpportunity } from "@/types/job";
+import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
+import {
+  addLearningPlanItem,
+  addProfileSkill,
+  fetchJobRequirementsAnalysis,
+} from "@/lib/api";
+import type { JobOpportunity, JobRequirementsAnalysis } from "@/types/job";
 
 interface OpportunityDetailModalProps {
   job: JobOpportunity | null;
@@ -17,12 +24,100 @@ export function OpportunityDetailModal({
   onCheckLiveness,
   checkingLiveness,
 }: OpportunityDetailModalProps) {
+  const [analysis, setAnalysis] = useState<JobRequirementsAnalysis | null>(null);
+  const [loadingAnalysis, setLoadingAnalysis] = useState(false);
+  const [actionBusy, setActionBusy] = useState<string | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<string | null>(null);
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  const loadAnalysis = useCallback(async (jobId: string) => {
+    setLoadingAnalysis(true);
+    try {
+      const data = await fetchJobRequirementsAnalysis(jobId);
+      setAnalysis(data);
+    } catch {
+      setAnalysis(null);
+    } finally {
+      setLoadingAnalysis(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!job) {
+      setAnalysis(null);
+      setActionFeedback(null);
+      setCopiedLink(false);
+      return;
+    }
+    void loadAnalysis(job.id);
+  }, [job, loadAnalysis]);
+
   if (!job) return null;
 
   const isInaccessible =
     job.country_eligibility_status === "excluded" ||
     job.application_availability === "closed_verified" ||
     !job.is_active;
+
+  const destination = analysis?.application_destination;
+  const applyUrl = destination?.primary_url || job.application_url || job.listing_url || null;
+  const applyLabel =
+    destination?.destination_label ||
+    (job.application_url
+      ? "Apply on Company Website"
+      : job.listing_url
+      ? "View Original Job Listing"
+      : "Application Link Unavailable");
+
+  async function handleConfirmSkill(skillName: string) {
+    if (!job) return;
+    setActionBusy(`confirm:${skillName}`);
+    setActionFeedback(null);
+    try {
+      await addProfileSkill({
+        name: skillName,
+        category: "technical_skill",
+        proficiency: "Intermediate",
+        verification_status: "user_confirmed",
+      });
+      await loadAnalysis(job.id);
+      setActionFeedback(`Confirmed "${skillName}" in your verified Career Profile.`);
+    } catch (err) {
+      setActionFeedback(err instanceof Error ? err.message : "Failed to confirm skill");
+    } finally {
+      setActionBusy(null);
+    }
+  }
+
+  async function handleAddToLearningPlan(skillName: string, reqType: string) {
+    if (!job) return;
+    setActionBusy(`learn:${skillName}`);
+    setActionFeedback(null);
+    try {
+      await addLearningPlanItem({
+        skill_name: skillName,
+        target_job_id: job.id,
+        context: `${reqType} requirement for ${job.title} at ${job.company_name}`,
+      });
+      await loadAnalysis(job.id);
+      setActionFeedback(`Added "${skillName}" to your Learning Plan (kept off your CV until acquired).`);
+    } catch (err) {
+      setActionFeedback(err instanceof Error ? err.message : "Failed to add to Learning Plan");
+    } finally {
+      setActionBusy(null);
+    }
+  }
+
+  async function handleCopyLink() {
+    if (!applyUrl) return;
+    try {
+      await navigator.clipboard.writeText(applyUrl);
+      setCopiedLink(true);
+      setTimeout(() => setCopiedLink(false), 2000);
+    } catch {
+      setActionFeedback(`Application link: ${applyUrl}`);
+    }
+  }
 
   return (
     <div
@@ -31,8 +126,9 @@ export function OpportunityDetailModal({
       aria-modal="true"
       aria-label={`Opportunity details for ${job.title}`}
     >
-      <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-xl">
-        <div className="sticky top-0 flex items-start justify-between gap-4 border-b border-slate-200 bg-white px-6 py-4">
+      <div className="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-slate-200 bg-white shadow-xl">
+        {/* Sticky Header */}
+        <div className="sticky top-0 z-10 flex items-start justify-between gap-4 border-b border-slate-200 bg-white px-6 py-4">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wide text-indigo-700">
               {job.company_name} • {job.source_platform || job.source}
@@ -55,133 +151,222 @@ export function OpportunityDetailModal({
           </button>
         </div>
 
-        <div className="space-y-5 px-6 py-5 text-sm text-slate-700">
-          {/* Status & Quality Signals */}
-          <div className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 sm:grid-cols-2">
-            <div>
-              <span className="text-xs font-semibold uppercase text-slate-500">
-                Country Eligibility
-              </span>
-              <p className="mt-0.5 font-medium text-slate-900">
-                {job.country_eligibility_status}
-              </p>
-              {job.eligibility_evidence && (
-                <p className="mt-0.5 text-xs text-slate-600">
-                  {job.eligibility_evidence}
-                </p>
-              )}
-            </div>
-            <div>
-              <span className="text-xs font-semibold uppercase text-slate-500">
-                Application Availability & Freshness
-              </span>
-              <p className="mt-0.5 font-medium text-slate-900">
-                {job.application_availability} • Feed: {job.freshness_status}
-              </p>
-              <p className="mt-0.5 text-xs text-slate-600">
-                {job.posted_at
-                  ? `Published ${new Date(job.posted_at).toLocaleDateString()}`
-                  : "Publication date not provided"}
-                {" • "}Discovered {new Date(job.discovered_at).toLocaleDateString()}
-              </p>
-            </div>
-            {job.compensation_text && (
+        <div className="space-y-6 px-6 py-5 text-sm text-slate-700">
+          {/* Verified Application Destination Banner */}
+          <section className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-4">
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div>
-                <span className="text-xs font-semibold uppercase text-slate-500">
-                  Compensation
-                </span>
-                <p className="mt-0.5 font-medium text-emerald-800">
-                  {job.compensation_text}
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-indigo-900">
+                  Verified Application Destination
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-700">
+                  {destination?.disclaimer ||
+                    "Clicking Apply opens the external destination in a new tab; it does not submit your application."}
                 </p>
               </div>
-            )}
-            <div>
-              <span className="text-xs font-semibold uppercase text-slate-500">
-                Source Attribution & Provenance
-              </span>
-              <p className="mt-0.5 text-xs text-slate-700">
-                {job.attribution_text || `Sourced via ${job.source_platform || job.source}.`}
-              </p>
-              <p className="mt-0.5 text-xs text-slate-500">
-                Reliability: {job.source_reliability || "standard"}
-                {job.is_direct_employer === true
-                  ? " • Direct employer"
-                  : job.is_direct_employer === false
-                  ? " • Third-party / recruiter post"
-                  : ""}
-                {job.source_author ? ` • Author: ${job.source_author}` : ""}
-              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                {applyUrl ? (
+                  <>
+                    <a
+                      href={applyUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className={
+                        isInaccessible
+                          ? "rounded-lg border border-slate-300 bg-slate-100 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-200"
+                          : "rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-700"
+                      }
+                    >
+                      {applyLabel} ↗
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyLink()}
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                    >
+                      {copiedLink ? "Copied ✓" : "Copy Application Link"}
+                    </button>
+                  </>
+                ) : (
+                  <span className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-medium text-amber-900">
+                    Application Link Unavailable
+                  </span>
+                )}
+              </div>
             </div>
-          </div>
+          </section>
 
-          {/* Quality / Risk Warnings */}
-          {(job.is_incomplete ||
-            (job.scam_risk_flags && job.scam_risk_flags.length > 0) ||
-            job.possible_duplicate_of_id) && (
-            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
-              <p className="font-semibold">Review & Quality Flags</p>
-              <ul className="mt-1 list-disc space-y-0.5 pl-4">
-                {job.is_incomplete && (
-                  <li>Listing is flagged as incomplete (missing company, detail, or apply link).</li>
-                )}
-                {job.scam_risk_flags?.map((flag) => (
-                  <li key={flag}>Flag: {flag.replace(/_/g, " ")}</li>
-                ))}
-                {job.possible_duplicate_of_id && (
-                  <li>
-                    Possible cross-platform duplicate ({job.duplicate_reason},{" "}
-                    {Math.round((job.duplicate_similarity || 0) * 100)}% match).
-                  </li>
-                )}
-              </ul>
+          {actionFeedback && (
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-900">
+              {actionFeedback}
             </div>
           )}
 
-          {/* Skills & Education */}
-          {(job.normalized_skills.length > 0 || job.education_requirements) && (
-            <div className="space-y-2">
-              {job.normalized_skills.length > 0 && (
+          {/* Job Requirements Analysis (Feature 1) */}
+          <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-slate-900">
+                Job Requirements Analysis
+              </h3>
+              {analysis?.match_explanation.overall_score !== null &&
+                analysis?.match_explanation.overall_score !== undefined && (
+                  <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-semibold text-indigo-800">
+                    Match {analysis.match_explanation.overall_score.toFixed(1)}%
+                  </span>
+                )}
+            </div>
+
+            {loadingAnalysis ? (
+              <p className="text-xs text-slate-500">Analyzing requirements against your profile...</p>
+            ) : analysis ? (
+              <div className="space-y-4">
+                {/* A. Skills I Have */}
                 <div>
-                  <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                    Extracted Skills
-                  </h3>
-                  <div className="mt-1.5 flex flex-wrap gap-1.5">
-                    {job.normalized_skills.map((skill) => (
-                      <span
-                        key={skill}
-                        className="rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700"
+                  <h4 className="text-xs font-semibold uppercase tracking-wide text-emerald-800">
+                    A. Skills I Have ({analysis.skills_i_have.length})
+                  </h4>
+                  {analysis.skills_i_have.length === 0 ? (
+                    <p className="mt-1 text-xs text-slate-500">
+                      No direct skill matches confirmed yet.
+                    </p>
+                  ) : (
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {analysis.skills_i_have.map((item) => (
+                        <span
+                          key={item.skill}
+                          title={item.profile_evidence || item.why_it_matters}
+                          className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-900"
+                        >
+                          ✓ {item.skill} ({item.requirement_type})
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* B. Missing or Unverified Skills */}
+                <div>
+                  <h4 className="text-xs font-semibold uppercase tracking-wide text-amber-800">
+                    B. Missing or Unverified Skills ({analysis.missing_or_unverified_skills.length})
+                  </h4>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Skills absent from your profile are not assumed missing—confirm skills you have, or add genuine gaps to your Learning Plan.
+                  </p>
+                  {analysis.missing_or_unverified_skills.length === 0 ? (
+                    <p className="mt-1.5 text-xs text-emerald-700">
+                      All extracted skill requirements are satisfied in your profile.
+                    </p>
+                  ) : (
+                    <div className="mt-2 space-y-2">
+                      {analysis.missing_or_unverified_skills.map((item) => (
+                        <div
+                          key={item.skill}
+                          className="flex flex-col gap-2 rounded-lg border border-amber-200 bg-amber-50/50 p-3 sm:flex-row sm:items-center sm:justify-between"
+                        >
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-xs font-semibold text-slate-900">
+                                {item.skill}
+                              </span>
+                              <span className="rounded bg-white px-1.5 py-0.5 text-[11px] font-medium text-slate-700 border border-slate-200">
+                                {item.requirement_type}
+                              </span>
+                              <span className="text-[11px] text-amber-800">
+                                {item.classification.replace(/_/g, " ")}
+                              </span>
+                              {item.in_learning_plan && (
+                                <span className="rounded bg-sky-100 px-2 py-0.5 text-[11px] font-medium text-sky-800">
+                                  In Learning Plan ({item.learning_plan_status})
+                                </span>
+                              )}
+                            </div>
+                            <p className="mt-0.5 text-xs text-slate-600">{item.why_it_matters}</p>
+                          </div>
+                          <div className="flex shrink-0 flex-wrap gap-1.5">
+                            <button
+                              type="button"
+                              disabled={actionBusy !== null}
+                              onClick={() => void handleConfirmSkill(item.skill)}
+                              className="rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                            >
+                              {actionBusy === `confirm:${item.skill}`
+                                ? "Saving..."
+                                : "Add to My Skills"}
+                            </button>
+                            {!item.in_learning_plan && (
+                              <button
+                                type="button"
+                                disabled={actionBusy !== null}
+                                onClick={() =>
+                                  void handleAddToLearningPlan(item.skill, item.requirement_type)
+                                }
+                                className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                              >
+                                {actionBusy === `learn:${item.skill}`
+                                  ? "Adding..."
+                                  : "Add to Learning Plan"}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* C. Other Requirements */}
+                <div>
+                  <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-600">
+                    C. Other Requirements (Education, Experience, Location, Work Auth & Documents)
+                  </h4>
+                  <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                    {analysis.other_requirements.map((req, idx) => (
+                      <div
+                        key={idx}
+                        className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs"
                       >
-                        {skill}
-                      </span>
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold capitalize text-slate-800">
+                            {req.category.replace("_", " ")}
+                          </span>
+                          <span className="rounded bg-white px-1.5 py-0.5 text-[11px] text-slate-600 border border-slate-200">
+                            {req.status.replace("_", " ")}
+                          </span>
+                        </div>
+                        <p className="mt-1 font-medium text-slate-900">{req.requirement}</p>
+                        {req.detail && <p className="mt-0.5 text-slate-600">{req.detail}</p>}
+                      </div>
                     ))}
                   </div>
                 </div>
-              )}
-              {job.education_requirements && (
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500">Requirements analysis unavailable.</p>
+            )}
+          </section>
+
+          {/* Better Match & Compatibility Explanation (Feature 2) */}
+          {analysis?.match_explanation && (
+            <section className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs space-y-2">
+              <h3 className="text-sm font-bold text-slate-900">
+                Match & Compatibility Explanation
+              </h3>
+              <p className="text-slate-700">{analysis.match_explanation.suitability_summary}</p>
+              <p className="text-slate-700">
+                <strong>Location & Work Authorization:</strong>{" "}
+                {analysis.match_explanation.location_and_work_auth_compatibility}
+              </p>
+              {analysis.match_explanation.improvement_recommendations.length > 0 && (
                 <div>
-                  <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                    Education Requirements
-                  </h3>
-                  <p className="mt-0.5 text-sm text-slate-700">
-                    {job.education_requirements}
-                  </p>
+                  <strong className="text-slate-800">Recommended Next Steps Before Applying:</strong>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-4 text-slate-700">
+                    {analysis.match_explanation.improvement_recommendations.map((rec, i) => (
+                      <li key={i}>{rec}</li>
+                    ))}
+                  </ul>
                 </div>
               )}
-            </div>
-          )}
-
-          {/* Responsibilities */}
-          {job.responsibilities && job.responsibilities.length > 0 && (
-            <div>
-              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                Key Responsibilities
-              </h3>
-              <ul className="mt-1.5 list-disc space-y-1 pl-5 text-sm text-slate-700">
-                {job.responsibilities.map((item, idx) => (
-                  <li key={idx}>{item}</li>
-                ))}
-              </ul>
-            </div>
+            </section>
           )}
 
           {/* Full Description */}
@@ -220,28 +405,22 @@ export function OpportunityDetailModal({
           </div>
 
           <div className="flex flex-wrap gap-2">
-            <a
-              href={job.listing_url}
-              target="_blank"
-              rel="noreferrer"
-              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            >
-              Original Post URL
-            </a>
-            {job.application_url && (
+            {job.listing_url && (
               <a
-                href={job.application_url}
+                href={job.listing_url}
                 target="_blank"
                 rel="noreferrer"
-                className={
-                  isInaccessible
-                    ? "rounded-lg border border-slate-300 bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-600"
-                    : "rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
-                }
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
               >
-                {isInaccessible ? "View Application Link" : "Open Direct Application"}
+                Original Post URL
               </a>
             )}
+            <Link
+              href={`/applications?jobId=${encodeURIComponent(job.id)}`}
+              className="rounded-lg bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
+            >
+              Open Application Preparation →
+            </Link>
           </div>
         </div>
       </div>

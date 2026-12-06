@@ -342,3 +342,35 @@ class CareerProfileOut(BaseModel):
     updated_at: datetime
 
     model_config = {"from_attributes": True}
+
+
+class LearningPlanStatus(StrEnum):
+    LEARNING = "learning"
+    COMPLETED = "completed"
+    ACQUIRED = "acquired"
+
+
+class LearningPlanItemIn(BaseModel):
+    skill_name: str = Field(min_length=1, max_length=255)
+    target_job_id: str | None = None
+    context: str = ""
+    status: LearningPlanStatus = LearningPlanStatus.LEARNING
+
+
+class LearningPlanItemUpdate(BaseModel):
+    status: LearningPlanStatus | None = None
+    context: str | None = None
+
+
+class LearningPlanItemOut(BaseModel):
+    id: str
+    profile_id: str
+    skill_name: str
+    skill_key: str
+    target_job_id: str | None
+    context: str
+    status: str
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = {"from_attributes": True}

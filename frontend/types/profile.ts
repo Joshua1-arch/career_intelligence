@@ -118,3 +118,15 @@ export interface CareerProfile {
   claims: ProfileClaim[];
   completeness: ProfileCompleteness | null;
 }
+
+export interface LearningPlanItem {
+  id: string;
+  profile_id: string;
+  skill_name: string;
+  skill_key: string;
+  target_job_id: string | null;
+  context: string;
+  status: "learning" | "completed" | "acquired" | string;
+  created_at: string;
+  updated_at: string;
+}

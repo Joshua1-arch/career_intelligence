@@ -10,6 +10,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -194,3 +195,24 @@ class ProfileClaimModel(UUIDPKMixin, TimestampMixin, Base):
     evidence_history: Mapped[list[dict[str, object]]] = mapped_column(JSON, default=list)
 
     profile: Mapped[CareerProfileModel] = relationship(back_populates="claims")
+
+
+class LearningPlanItemModel(UUIDPKMixin, TimestampMixin, Base):
+    """Lightweight skills-development / learning plan item (never auto-added to CV)."""
+
+    __tablename__ = "learning_plan_items"
+    __table_args__ = (
+        UniqueConstraint("profile_id", "skill_key", name="uq_learning_plan_profile_skill"),
+    )
+
+    profile_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("career_profiles.id", ondelete="CASCADE"), index=True
+    )
+    skill_name: Mapped[str] = mapped_column(String(255), index=True)
+    skill_key: Mapped[str] = mapped_column(String(255), index=True)
+    target_job_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("job_opportunities.id", ondelete="SET NULL"), nullable=True
+    )
+    context: Mapped[str] = mapped_column(Text, default="")
+    # learning -> completed -> acquired
+    status: Mapped[str] = mapped_column(String(32), default="learning", index=True)

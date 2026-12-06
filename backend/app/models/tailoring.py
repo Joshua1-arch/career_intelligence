@@ -101,3 +101,5 @@ class ApplicationRecordModel(UUIDPKMixin, TimestampMixin, Base):
     applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     follow_up_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    preparation_checklist: Mapped[dict[str, bool]] = mapped_column(JSON, default=dict)
+    submission_reference: Mapped[str | None] = mapped_column(String(255), nullable=True)

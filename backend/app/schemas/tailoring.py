@@ -128,6 +128,19 @@ class ApplicationRecordUpdate(BaseModel):
     applied_at: datetime | None = None
     follow_up_date: datetime | None = None
     notes: str | None = None
+    preparation_checklist: dict[str, bool] | None = None
+    submission_reference: str | None = Field(default=None, max_length=255)
+
+
+class ConfirmExternalSubmissionRequest(BaseModel):
+    job_id: str
+    submitted: bool = True
+    submission_reference: str | None = Field(default=None, max_length=255)
+    notes: str | None = None
+    submission_channel: str | None = Field(default=None, max_length=128)
+    external_application_url: str | None = Field(default=None, max_length=1024)
+    eligibility_confirmed: bool | None = None
+    liveness_confirmed: bool | None = None
 
 
 class ApplicationRecordOut(BaseModel):
@@ -146,6 +159,8 @@ class ApplicationRecordOut(BaseModel):
     next_interview_at: datetime | None = None
     latest_recruiter_response_at: datetime | None = None
     notes: str | None
+    preparation_checklist: dict[str, bool] = Field(default_factory=dict)
+    submission_reference: str | None = None
     job: JobBriefOut | None = None
     created_at: datetime
     updated_at: datetime

@@ -21,6 +21,7 @@ from app.models.matching import (
 )
 from app.models.profile import (
     CareerProfileModel,
+    LearningPlanItemModel,
     ProfileCertificationModel,
     ProfileClaimModel,
     ProfileEducationModel,

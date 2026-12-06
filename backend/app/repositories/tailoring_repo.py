@@ -139,6 +139,8 @@ class TailoringRepository:
             next_interview_at=next_interview_at,
             latest_recruiter_response_at=latest_recruiter_response_at,
             notes=row.notes,
+            preparation_checklist=dict(row.preparation_checklist or {}),
+            submission_reference=row.submission_reference,
             job=JobBriefOut.model_validate(job_row) if job_row else None,
             created_at=row.created_at,
             updated_at=row.updated_at,

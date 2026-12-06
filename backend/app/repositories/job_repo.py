@@ -539,10 +539,8 @@ class JobRepository:
         if posted_within_days is not None and posted_within_days > 0:
             cutoff = utcnow() - timedelta(days=posted_within_days)
             stmt = stmt.where(
-                or_(
-                    JobOpportunityModel.posted_at >= cutoff,
-                    JobOpportunityModel.discovered_at >= cutoff,
-                )
+                JobOpportunityModel.posted_at.is_not(None),
+                JobOpportunityModel.posted_at >= cutoff,
             )
         if freshness_status:
             stmt = stmt.where(JobOpportunityModel.freshness_status == freshness_status)
