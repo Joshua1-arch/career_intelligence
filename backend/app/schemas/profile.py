@@ -111,6 +111,7 @@ class ProjectIn(BaseModel):
     technologies: list[str] = Field(default_factory=list)
     achievements: list[str] = Field(default_factory=list)
     url: str | None = None
+    status: str = "completed"
     source: str = "user_input"
     verification_status: VerificationStatus = VerificationStatus.USER_CONFIRMED
 
@@ -121,6 +122,7 @@ class ProjectUpdate(BaseModel):
     technologies: list[str] | None = None
     achievements: list[str] | None = None
     url: str | None = None
+    status: str | None = None
     verification_status: VerificationStatus | None = None
 
 
@@ -131,6 +133,7 @@ class ProjectOut(BaseModel):
     technologies: list[str]
     achievements: list[str]
     url: str | None
+    status: str = "completed"
     source: str
     verification_status: str
     created_at: datetime

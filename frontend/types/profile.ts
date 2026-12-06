@@ -30,6 +30,7 @@ export interface ProfileProject {
   technologies: string[];
   achievements: string[];
   url: string | null;
+  status?: string;
   source: string;
   verification_status: string;
 }

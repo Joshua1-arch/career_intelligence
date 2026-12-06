@@ -23,7 +23,8 @@ _TAILORING_SYSTEM_PROMPT = (
     "4. Keep tailored_headline concise (<= 200 chars), tailored_summary 3-4 crisp sentences, "
     "highlighted_skills limited to exact skill names from CANDIDATE_PROFILE, "
     "tailored_experience_bullets reordered/phrased strictly from documented roles/projects, and "
-    "cover_letter honest, professional, and grounded."
+    "cover_letter honest, professional, and grounded. NEVER include internal verification labels "
+    "such as 'Verified Skill', 'User-Confirmed Skill', 'Verification Status', or 'user_confirmed' in CV or cover letter text."
 )
 
 

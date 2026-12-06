@@ -623,10 +623,27 @@ export function CareerProfileView() {
             {profile.projects.map((proj) => (
               <div key={proj.id} className="rounded-lg border border-slate-200 p-3">
                 <div className="flex items-start justify-between gap-2">
-                  <div className="font-semibold text-slate-900">{proj.name}</div>
+                  <div className="font-semibold text-slate-900">
+                    {proj.name}
+                    {proj.status === "in_progress" && (
+                      <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-medium text-amber-900">
+                        In Progress
+                      </span>
+                    )}
+                  </div>
                   <StatusBadge status={proj.verification_status} />
                 </div>
                 <p className="mt-1 text-xs text-slate-700">{proj.description}</p>
+                {proj.url && (
+                  <a
+                    href={proj.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="mt-1 inline-block text-xs font-medium text-indigo-700 hover:underline"
+                  >
+                    {proj.url}
+                  </a>
+                )}
                 {proj.technologies.length > 0 && (
                   <div className="mt-2 flex flex-wrap gap-1">
                     {proj.technologies.map((tech) => (

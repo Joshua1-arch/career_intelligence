@@ -23,6 +23,283 @@ from app.models.profile import (
 )
 
 CV_SOURCE_DOC = "Adekunle_Joshua_CV_Corrected.pdf"
+PORTFOLIO_SOURCE = "github_portfolio_audit"
+
+CURATED_PORTFOLIO_PROJECTS: list[dict[str, object]] = [
+    {
+        "name": "Career Intelligence",
+        "status": "in_progress",
+        "url": "https://github.com/Joshua1-arch/career_intelligence",
+        "description": (
+            "Local-first full-stack AI career platform featuring multi-source job discovery, "
+            "AI job matching, CV and cover-letter tailoring (DOCX/PDF export), application tracking, "
+            "interview preparation, and skills-gap/learning-plan management."
+        ),
+        "technologies": [
+            "Next.js",
+            "TypeScript",
+            "Tailwind CSS",
+            "FastAPI",
+            "Python",
+            "SQLAlchemy",
+            "Alembic",
+            "SQLite",
+        ],
+        "achievements": [
+            "Built modular FastAPI backend with SQLite WAL persistence, Alembic migrations, and deterministic/AI matching",
+            "Implemented grounded CV/cover-letter tailoring with truthfulness verification and DOCX/PDF document export",
+        ],
+    },
+    {
+        "name": "RealmsBeyond (beyondrealms)",
+        "status": "completed",
+        "url": "https://github.com/Joshua1-arch/RealmsBeyond-main",
+        "description": (
+            "Full-stack e-commerce platform with product catalog, divisions, shopping cart, checkout, "
+            "order tracking, customer reviews, blog, authentication, and an admin dashboard for analytics, "
+            "orders, stock, and media management."
+        ),
+        "technologies": [
+            "Next.js",
+            "TypeScript",
+            "Tailwind CSS",
+            "Chakra UI",
+            "Zustand",
+            "MongoDB",
+            "Mongoose",
+            "Paystack",
+            "Cloudinary",
+            "JWT",
+        ],
+        "achievements": [
+            "Built storefront, cart/checkout, Paystack payments, shipping integrations (Sendbox/Shipbubble), and email workflows",
+            "Implemented admin analytics dashboard covering revenue, orders, stock status, products, and customer reviews",
+        ],
+    },
+    {
+        "name": "AI Agent Platform (aiagent)",
+        "status": "completed",
+        "url": "https://github.com/Joshua1-arch/aiagent",
+        "description": (
+            "Multi-service autonomous AI-agent and Web3 system built with @okxweb3/a2a-node, comprising "
+            "a Next.js agent-broker UI, gigagent autonomous gig worker, payslip payroll service, and "
+            "trustaudit risk-scanning API with HTTP x402 payment middleware."
+        ),
+        "technologies": [
+            "TypeScript",
+            "Next.js",
+            "Node.js",
+            "Express",
+            "SQLite",
+            "@okxweb3/a2a-node",
+            "OpenAI SDK",
+            "Google Generative AI SDK",
+            "x402",
+        ],
+        "achievements": [
+            "Built multi-agent A2A listeners, SQLite-backed gig/payroll services, and GoPlus/x402 risk-scanning middleware",
+        ],
+    },
+    {
+        "name": "Voice-Controlled Wallet Agent (pharos-agent)",
+        "status": "completed",
+        "url": "https://github.com/Joshua1-arch/pharos-agent",
+        "description": (
+            "AI-powered wallet portfolio and natural-language / voice-controlled on-chain payment "
+            "application built for Pharos Pacific Mainnet."
+        ),
+        "technologies": [
+            "Next.js",
+            "React",
+            "TypeScript",
+            "Anthropic SDK",
+            "Vapi Voice AI",
+            "Web3",
+        ],
+        "achievements": [
+            "Integrated voice and natural-language command parsing to prepare on-chain wallet transactions",
+        ],
+    },
+    {
+        "name": "VaultLetter (Vault)",
+        "status": "completed",
+        "url": "https://github.com/Joshua1-arch/Vault",
+        "description": (
+            "Full-stack private, time-locked message vault built for the Story Protocol CDR Hackathon "
+            "with an Express backend, Solidity/Hardhat smart contracts, and a Next.js frontend."
+        ),
+        "technologies": [
+            "TypeScript",
+            "Next.js",
+            "Express",
+            "Solidity",
+            "Hardhat",
+            "viem",
+            "Story Protocol CDR SDK",
+        ],
+        "achievements": [
+            "Developed smart contracts, Express API backend, and Next.js frontend for time-locked encrypted vaults",
+        ],
+    },
+    {
+        "name": "Regime-Aware Multi-Agent Trading System (regime)",
+        "status": "completed",
+        "url": "https://github.com/Joshua1-arch/regime",
+        "description": (
+            "Autonomous multi-agent framework that classifies crypto market regimes using the Alibaba Qwen LLM, "
+            "backed by an Express/MongoDB API, Solana Web3 integration, and a trading dashboard."
+        ),
+        "technologies": [
+            "TypeScript",
+            "Express",
+            "MongoDB",
+            "@solana/web3.js",
+            "Alibaba Qwen LLM",
+        ],
+        "achievements": [
+            "Built regime-classification agent pipeline with Express/MongoDB persistence and Solana integration",
+        ],
+    },
+    {
+        "name": "Praisechapel",
+        "status": "completed",
+        "url": "https://github.com/Joshua1-arch/Praisechapel",
+        "description": (
+            "Complete church website featuring public pages (Home, About, Events, Books, Branches, DailyCharge, "
+            "Gallery, Give, Lessons, Meditation, Blog, Contact) with dark/light theming and an admin management portal."
+        ),
+        "technologies": [
+            "React",
+            "Vite",
+            "JavaScript",
+            "React Router",
+            "Tailwind CSS",
+            "lucide-react",
+        ],
+        "achievements": [
+            "Implemented 12+ public routes and a 9-view admin portal for sermons, events, branches, and site settings",
+        ],
+    },
+    {
+        "name": "CarolineTouch",
+        "status": "completed",
+        "url": "https://github.com/Joshua1-arch/carolinetouch",
+        "description": (
+            "Full-stack web application featuring validated booking and service workflows, MongoDB/Mongoose "
+            "persistence, and Cloudinary media management."
+        ),
+        "technologies": [
+            "Next.js",
+            "TypeScript",
+            "MongoDB",
+            "Mongoose",
+            "Cloudinary",
+            "React Hook Form",
+        ],
+        "achievements": [
+            "Built validated service/booking forms with Mongoose persistence and Cloudinary media uploads",
+        ],
+    },
+    {
+        "name": "Medical Outreach Data System",
+        "status": "completed",
+        "url": "https://github.com/Joshua1-arch/Medical_Outreach_Data",
+        "description": (
+            "TypeScript healthcare outreach data management system supporting clinical and public-health fieldwork."
+        ),
+        "technologies": ["TypeScript", "Next.js"],
+        "achievements": [
+            "Structured outreach data capture and reporting workflows for medical fieldwork",
+        ],
+    },
+]
+
+
+def _build_curated_project_models(profile_id: str) -> list[ProfileProjectModel]:
+    return [
+        ProfileProjectModel(
+            profile_id=profile_id,
+            name=str(item["name"]),
+            description=str(item["description"]),
+            technologies=list(item["technologies"]),  # type: ignore[arg-type]
+            achievements=list(item["achievements"]),  # type: ignore[arg-type]
+            url=str(item["url"]),
+            status=str(item["status"]),
+            source=PORTFOLIO_SOURCE,
+            verification_status="user_confirmed",
+        )
+        for item in CURATED_PORTFOLIO_PROJECTS
+    ]
+
+
+def sync_curated_portfolio_projects(session: Session) -> int:
+    """Safely upgrade existing profile projects to the curated 9-project portfolio.
+
+    Preserves all existing user profile fields, skills, experiences, education,
+    languages, certifications, and custom user-added projects. Only replaces the
+    legacy generic hackathon placeholder and updates/inserts the 9 curated repos.
+    """
+    profile = session.execute(select(CareerProfileModel)).scalars().first()
+    if profile is None:
+        return 0
+
+    existing_projects = list(
+        session.execute(
+            select(ProfileProjectModel).where(ProfileProjectModel.profile_id == profile.id)
+        )
+        .scalars()
+        .all()
+    )
+    for proj in list(existing_projects):
+        if proj.name in {
+            "Blockchain & AI-Agent Hackathon Projects",
+            "Voice-Controlled Wallet Agent",
+        } and proj.source == CV_SOURCE_DOC:
+            session.delete(proj)
+    session.flush()
+
+    remaining = list(
+        session.execute(
+            select(ProfileProjectModel).where(ProfileProjectModel.profile_id == profile.id)
+        )
+        .scalars()
+        .all()
+    )
+    by_url = {p.url: p for p in remaining if p.url}
+    by_name = {p.name.lower().strip(): p for p in remaining}
+
+    added_or_updated = 0
+    for item in CURATED_PORTFOLIO_PROJECTS:
+        url = str(item["url"])
+        name = str(item["name"])
+        target = by_url.get(url) or by_name.get(name.lower().strip())
+        if target is None:
+            session.add(
+                ProfileProjectModel(
+                    profile_id=profile.id,
+                    name=name,
+                    description=str(item["description"]),
+                    technologies=list(item["technologies"]),  # type: ignore[arg-type]
+                    achievements=list(item["achievements"]),  # type: ignore[arg-type]
+                    url=url,
+                    status=str(item["status"]),
+                    source=PORTFOLIO_SOURCE,
+                    verification_status="user_confirmed",
+                )
+            )
+            added_or_updated += 1
+        else:
+            target.name = name
+            target.description = str(item["description"])
+            target.technologies = list(item["technologies"])  # type: ignore[arg-type]
+            target.achievements = list(item["achievements"])  # type: ignore[arg-type]
+            target.url = url
+            target.status = str(item["status"])
+            added_or_updated += 1
+
+    profile.version += 1
+    session.flush()
+    return added_or_updated
 
 
 def _now_iso() -> str:
@@ -184,32 +461,8 @@ def seed_initial_cv_profile(session: Session) -> CareerProfileModel:
         ]
     )
 
-    # Projects
-    session.add_all(
-        [
-            ProfileProjectModel(
-                profile_id=profile.id,
-                name="Voice-Controlled Wallet Agent",
-                description="Voice-controlled wallet agent that converts plain-English commands into on-chain payments.",
-                technologies=["Python", "TypeScript", "viem", "EVM wallets", "AI agents"],
-                achievements=["Converted plain-English voice commands into on-chain EVM transactions"],
-                source=CV_SOURCE_DOC,
-                verification_status="cv_stated",
-            ),
-            ProfileProjectModel(
-                profile_id=profile.id,
-                name="Blockchain & AI-Agent Hackathon Projects",
-                description="Built AI-agent, NFT, and full-stack TypeScript/React/Next.js applications with README technical documentation.",
-                technologies=["React", "Next.js", "TypeScript", "Web3", "NFTs", "Git", "Vercel"],
-                achievements=[
-                    "Created NFTs for hackathon projects",
-                    "Documented technical decisions through READMEs and project write-ups",
-                ],
-                source=CV_SOURCE_DOC,
-                verification_status="cv_stated",
-            ),
-        ]
-    )
+    # Curated 9-project portfolio (verified against github.com/Joshua1-arch)
+    session.add_all(_build_curated_project_models(profile.id))
 
     # Skills
     skills_spec: list[tuple[str, str, str]] = [

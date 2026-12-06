@@ -57,6 +57,19 @@ def safe_package_dir(package_id: str) -> Path:
     return target
 
 
+_INTERNAL_LABEL_RE = re.compile(
+    r"\b(verified\s+skills?|user[- ]confirmed\s+skills?|verification\s+status|"
+    r"confirmed\s+skills?|user_confirmed|cv_stated|needs_confirmation)\b",
+    re.IGNORECASE,
+)
+
+
+def _clean_cv_text(text: str) -> str:
+    """Remove any accidental internal verification labels from CV/cover-letter prose."""
+    cleaned = _INTERNAL_LABEL_RE.sub("", text or "")
+    return re.sub(r"[ \t]{2,}", " ", cleaned).strip()
+
+
 @dataclass
 class CVRenderModel:
     full_name: str
@@ -65,7 +78,7 @@ class CVRenderModel:
     summary: str
     skills_line: str
     experiences: list[tuple[str, str, list[str]]]  # (header, dates_line, bullets)
-    projects: list[tuple[str, str, str]]  # (name, tech_line, desc)
+    projects: list[tuple[str, str, str, str | None]]  # (display_name, tech_line, desc, url)
     education: list[str]
     languages: list[str]
     certifications: list[str]
@@ -84,7 +97,7 @@ def build_cv_render_model(
     *, pkg: TailoredPackageModel, profile: CareerProfileModel
 ) -> CVRenderModel:
     skills_names = [str(s.get("name", "")).strip() for s in (pkg.selected_skills or []) if s.get("name")]
-    skills_line = ", ".join(skills_names) if skills_names else "See verified profile"
+    skills_line = ", ".join(skills_names) if skills_names else "Core technical and analytical skills"
 
     experiences: list[tuple[str, str, list[str]]] = []
     for exp in pkg.tailored_experiences or []:
@@ -97,15 +110,18 @@ def build_cv_render_model(
             dates = f"{start} - {end or ('Present' if is_cur else 'Dates unconfirmed')}"
         else:
             dates = "Dates unconfirmed in CV"
-        bullets = [str(b) for b in (exp.get("responsibilities") or []) if str(b).strip()]
+        bullets = [_clean_cv_text(str(b)) for b in (exp.get("responsibilities") or []) if str(b).strip()]
         experiences.append((f"{role} — {org}", dates, bullets))
 
-    projects: list[tuple[str, str, str]] = []
+    projects: list[tuple[str, str, str, str | None]] = []
     for proj in pkg.tailored_projects or []:
         name = str(proj.get("name", ""))
+        status = str(proj.get("status", "completed") or "completed")
+        display_name = f"{name} (In Progress)" if status == "in_progress" else name
         tech = ", ".join(str(t) for t in (proj.get("technologies") or []))
-        desc = str(proj.get("description", ""))
-        projects.append((name, tech, desc))
+        desc = _clean_cv_text(str(proj.get("description", "")))
+        url = str(proj.get("url")).strip() if proj.get("url") else None
+        projects.append((display_name, tech, desc, url))
 
     education: list[str] = []
     for edu in pkg.education_snapshot or []:
@@ -132,8 +148,8 @@ def build_cv_render_model(
     return CVRenderModel(
         full_name=profile.full_name,
         location_line=location_line,
-        headline=pkg.tailored_headline,
-        summary=pkg.tailored_summary,
+        headline=_clean_cv_text(pkg.tailored_headline),
+        summary=_clean_cv_text(pkg.tailored_summary),
         skills_line=skills_line,
         experiences=experiences,
         projects=projects,
@@ -146,7 +162,7 @@ def build_cv_render_model(
 def build_cover_letter_render_model(
     *, pkg: TailoredPackageModel, profile: CareerProfileModel, job: JobOpportunityModel
 ) -> CoverLetterRenderModel:
-    paragraphs = [p.strip() for p in re.split(r"\n\s*\n+", pkg.cover_letter or "") if p.strip()]
+    paragraphs = [_clean_cv_text(p) for p in re.split(r"\n\s*\n+", pkg.cover_letter or "") if p.strip()]
     return CoverLetterRenderModel(
         full_name=profile.full_name,
         location_line=profile.primary_location or "Remote Candidate",
@@ -202,7 +218,7 @@ def _render_cv_docx(model: CVRenderModel, out_path: Path) -> None:
     p_sum = doc.add_paragraph(model.summary)
     p_sum.paragraph_format.space_after = Pt(4)
 
-    _add_docx_heading(doc, "Verified Skills")
+    _add_docx_heading(doc, "Technical Skills")
     p_sk = doc.add_paragraph(model.skills_line)
     p_sk.paragraph_format.space_after = Pt(4)
 
@@ -220,13 +236,15 @@ def _render_cv_docx(model: CVRenderModel, out_path: Path) -> None:
 
     if model.projects:
         _add_docx_heading(doc, "Projects")
-        for name, tech, desc in model.projects:
+        for name, tech, desc, url in model.projects:
             pp = doc.add_paragraph()
             pp.paragraph_format.space_before = Pt(3)
             pp.paragraph_format.space_after = Pt(2)
             rn = pp.add_run(f"{name}" + (f" [{tech}]" if tech else ""))
             rn.bold = True
             pp.add_run(f": {desc}")
+            if url:
+                pp.add_run(f"\nRepository: {url}")
 
     _add_docx_heading(doc, "Education")
     for edu_line in model.education:
@@ -306,7 +324,7 @@ def _render_cv_pdf(model: CVRenderModel, out_path: Path) -> None:
     pdf.set_font("Helvetica", "", 9.5)
     _write_block(pdf, 4.8, model.summary)
 
-    pdf.header_section("Verified Skills")
+    pdf.header_section("Technical Skills")
     pdf.set_font("Helvetica", "", 9.5)
     _write_block(pdf, 4.8, model.skills_line)
 
@@ -321,11 +339,11 @@ def _render_cv_pdf(model: CVRenderModel, out_path: Path) -> None:
 
     if model.projects:
         pdf.header_section("Projects")
-        for name, tech, desc in model.projects:
+        for name, tech, desc, url in model.projects:
             pdf.set_font("Helvetica", "B", 9.5)
             _write_block(pdf, 4.8, f"{name}" + (f" [{tech}]" if tech else ""))
             pdf.set_font("Helvetica", "", 9.2)
-            _write_block(pdf, 4.6, desc)
+            _write_block(pdf, 4.6, f"{desc}" + (f"\nRepository: {url}" if url else ""))
 
     pdf.header_section("Education")
     pdf.set_font("Helvetica", "", 9.5)

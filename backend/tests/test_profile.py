@@ -25,7 +25,7 @@ def test_cv_seed_preserves_facts_and_leaves_unconfirmed_fields_unknown(
     assert profile.source_document == "Adekunle_Joshua_CV_Corrected.pdf"
     assert len(profile.education) == 2
     assert len(profile.experiences) == 5
-    assert len(profile.projects) == 2
+    assert len(profile.projects) == 9
     assert len(profile.skills) >= 40
     assert len(profile.certifications) == 0  # never invented
 

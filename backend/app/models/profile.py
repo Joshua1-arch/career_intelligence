@@ -117,6 +117,7 @@ class ProfileProjectModel(UUIDPKMixin, TimestampMixin, Base):
     technologies: Mapped[list[str]] = mapped_column(JSON, default=list)
     achievements: Mapped[list[str]] = mapped_column(JSON, default=list)
     url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="completed")
     source: Mapped[str] = mapped_column(String(255), default="")
     verification_status: Mapped[str] = mapped_column(String(32), default="cv_stated")
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -130,7 +131,7 @@ def _build_deterministic_tailoring(
     top_skills_str = ", ".join(matched_names[:6]) if matched_names else "documented technical and analytical skills"
     summary = (
         f"{profile.summary.strip()} Targeting the {job.title} role at {job.company_name}, "
-        f"highlighting verified strengths in {top_skills_str}."
+        f"highlighting strengths in {top_skills_str}."
     )
 
     bullets: list[str] = []
@@ -144,9 +145,9 @@ def _build_deterministic_tailoring(
         )
         for resp in (exp.responsibilities or [])[:2]:
             bullets.append(f"[{exp.role_title}, {exp.organization}; {date_str}] {resp}")
-    for proj in profile.projects:
-        if proj.verification_status != "rejected":
-            bullets.append(f"[Project: {proj.name}] {proj.description}")
+    for proj in select_relevant_projects(profile.projects, job):
+        status_note = " (In Progress)" if getattr(proj, "status", "completed") == "in_progress" else ""
+        bullets.append(f"[Project: {proj.name}{status_note}] {proj.description}")
 
     gap_note = ""
     if match.missing_required_skills:
@@ -159,16 +160,172 @@ def _build_deterministic_tailoring(
         f"Dear Hiring Team at {job.company_name},\n\n"
         f"I am writing to express my interest in the {job.title} opportunity. "
         f"Based on my documented background in {top_skills_str} and experience across "
-        f"{', '.join(e.role_title for e in profile.experiences[:3])}, I bring verified hands-on execution "
+        f"{', '.join(e.role_title for e in profile.experiences[:3])}, I bring hands-on execution "
         f"directly relevant to your team.{gap_note}\n\n"
         f"Sincerely,\n{profile.full_name}"
     )
 
     rationale = (
-        f"Deterministic tailoring aligned {len(matched_names)} verified skills and {len(bullets)} "
+        f"Deterministic tailoring aligned {len(matched_names)} relevant skills and {len(bullets)} "
         f"documented experience/project bullets for {job.title} without inventing unconfirmed qualifications."
     )
     return headline, summary, matched_names, bullets, cover_letter, rationale
+
+
+PROJECT_RELEVANCE_THRESHOLD = 4.0
+
+
+def evaluate_project_relevance(
+    projects: list[Any],
+    job: JobOpportunityModel,
+    *,
+    max_count: int = 6,
+    threshold: float = PROJECT_RELEVANCE_THRESHOLD,
+) -> tuple[list[Any], list[dict[str, Any]]]:
+    """Score and select up to ``max_count`` genuinely relevant projects without padding."""
+    candidates = [p for p in projects if getattr(p, "verification_status", "") != "rejected"]
+    if not candidates:
+        return [], []
+
+    job_text = " ".join(
+        [
+            job.title or "",
+            job.category or "",
+            job.description_normalized or job.description_raw or "",
+            " ".join(str(s) for s in (job.normalized_skills or [])),
+        ]
+    ).lower()
+    job_tokens = set(re.findall(r"[a-z0-9.+#-]+", job_text))
+
+    is_med_role = job.category == "medical_life_sciences" or bool(
+        job_tokens & {"medical", "clinical", "laboratory", "healthcare", "public", "outreach", "epidemiology", "biomedical", "pathology"}
+    )
+    is_data_role = bool(
+        job_tokens & {"analyst", "analytics", "spss", "graphpad", "statistical", "statistics", "reporting", "data"}
+    )
+    is_ecom_role = bool(
+        job_tokens & {"e-commerce", "ecommerce", "storefront", "shopping", "cart", "checkout", "retail", "merchandise", "catalog", "inventory", "paystack", "stripe", "shopify", "woocommerce"}
+    )
+    is_ai_role = job.category == "ai_evaluation_training" or bool(
+        job_tokens & {"ai", "llm", "agent", "agents", "rag", "openai", "anthropic", "evaluation", "nlp", "ml", "automation"}
+    )
+    is_web_role = job.category == "software_and_web" or bool(
+        job_tokens & {"react", "next.js", "nextjs", "typescript", "javascript", "frontend", "backend", "full-stack", "fullstack", "e-commerce", "ecommerce", "mongodb", "fastapi", "express", "website", "api"}
+    )
+    is_web3_role = bool(
+        job_tokens & {"web3", "blockchain", "solidity", "solana", "evm", "wallet", "crypto", "defi", "hardhat"}
+    )
+    is_specialised_role = is_med_role or is_ecom_role or is_ai_role or is_web3_role
+    is_general_fullstack_role = is_web_role and not is_specialised_role
+
+    scored: list[tuple[float, int, Any, list[str]]] = []
+    for idx, proj in enumerate(candidates):
+        score = 0.0
+        reasons: list[str] = []
+        pname = (proj.name or "").lower()
+        pdesc = (proj.description or "").lower()
+        ptechs = [str(t) for t in (proj.technologies or [])]
+
+        matched_techs: list[str] = []
+        for tech in ptechs:
+            tl = tech.lower()
+            if tl in job_text or tl in job_tokens:
+                matched_techs.append(tech)
+        if matched_techs:
+            # Technology overlap alone must not cross the threshold for specialised roles;
+            # general full-stack roles can weigh framework/stack overlap more heavily.
+            if is_general_fullstack_role:
+                score += min(6.0, 2.0 * len(matched_techs))
+            else:
+                score += min(2.5, 0.8 * len(matched_techs))
+            reasons.append(f"Matching technologies: {', '.join(matched_techs)}")
+
+        # Direct domain, implemented features & responsibilities alignment
+        if is_med_role:
+            if "medical outreach" in pname:
+                score += 8.0
+                reasons.append("Direct healthcare/public-health outreach data system match")
+            elif "career intelligence" in pname and (is_data_role or "python" in job_tokens):
+                score += 3.5
+                reasons.append("Demonstrates Python/SQLite data-workflow and analytical reporting")
+            elif not is_web_role and not is_ai_role and not is_web3_role:
+                # Pure medical/public-health role: avoid dragging unrelated web/crypto/AI apps above threshold
+                score = min(score, 2.5)
+
+        if is_ecom_role:
+            if "realmsbeyond" in pname:
+                score += 7.0
+                reasons.append("Full-stack Next.js/MongoDB e-commerce with cart, checkout, payments, and admin dashboard")
+            elif "carolinetouch" in pname:
+                score += 5.0
+                reasons.append("Full-stack Next.js + MongoDB/Mongoose brand storefront and media-management application")
+
+        if is_ai_role:
+            if any(k in pname for k in ("ai agent", "wallet agent", "regime")):
+                score += 6.0
+                reasons.append("Demonstrates AI-agent / LLM / intelligent-system implementation")
+            elif "career intelligence" in pname:
+                score += 5.5
+                reasons.append("Demonstrates LLM matching, prompt-injection defense, and AI tailoring")
+
+        if is_general_fullstack_role:
+            if "realmsbeyond" in pname:
+                score += 4.5
+                reasons.append("Full-stack Next.js/MongoDB application with auth, payments, and admin dashboard")
+            elif "career intelligence" in pname:
+                score += 4.5
+                reasons.append("Full-stack Next.js + FastAPI + SQLAlchemy/SQLite API & dashboard")
+            elif "carolinetouch" in pname:
+                score += 4.0
+                reasons.append("Full-stack Next.js + MongoDB/Mongoose + Cloudinary application")
+            elif "praisechapel" in pname:
+                score += 3.5
+                reasons.append("Multi-page React/Vite website with dedicated admin portal")
+            elif "ai agent" in pname or "vaultletter" in pname:
+                if any(k in job_tokens for k in ("express", "node.js", "nodejs", "api", "backend", "full-stack", "fullstack", "next.js", "nextjs")):
+                    score += 3.5
+                    reasons.append("Full-stack Next.js + Express/Node.js API architecture")
+
+        if is_web3_role and any(k in pname for k in ("wallet agent", "vaultletter", "regime", "ai agent")):
+            score += 4.5
+            reasons.append("Direct Web3/blockchain/wallet implementation")
+
+        if not reasons:
+            reasons.append("No direct domain, feature, or stack overlap with this role")
+
+        scored.append((score, -idx, proj, reasons))
+
+    scored.sort(reverse=True)
+    selected = [proj for sc, _, proj, _ in scored if sc >= threshold][:max_count]
+    if not selected:
+        # Only if zero projects hit threshold, pick at most 2 with positive score
+        selected = [proj for sc, _, proj, _ in scored if sc > 0][:2]
+
+    selected_ids = {id(p) for p in selected}
+    audit_log = [
+        {
+            "name": p.name,
+            "score": round(sc, 2),
+            "selected": id(p) in selected_ids,
+            "reasons": reasons,
+        }
+        for sc, _, p, reasons in scored
+    ]
+    return selected, audit_log
+
+
+def select_relevant_projects(
+    projects: list[Any],
+    job: JobOpportunityModel,
+    *,
+    max_count: int = 6,
+    threshold: float = PROJECT_RELEVANCE_THRESHOLD,
+) -> list[Any]:
+    """Select up to ``max_count`` genuinely relevant non-rejected projects for ``job``."""
+    selected, _ = evaluate_project_relevance(
+        projects, job, max_count=max_count, threshold=threshold
+    )
+    return selected
 
 
 class TailoringService:
@@ -299,15 +456,17 @@ class TailoringService:
             for e in profile.experiences
             if e.verification_status != "rejected"
         ]
+        selected_projects = select_relevant_projects(profile.projects, job)
         proj_snapshots = [
             {
                 "name": p.name,
                 "description": p.description,
                 "technologies": list(p.technologies or []),
-                "verification_status": p.verification_status,
+                "achievements": list(p.achievements or []),
+                "url": p.url,
+                "status": getattr(p, "status", "completed"),
             }
-            for p in profile.projects
-            if p.verification_status != "rejected"
+            for p in selected_projects
         ]
         edu_snapshots = [
             {
